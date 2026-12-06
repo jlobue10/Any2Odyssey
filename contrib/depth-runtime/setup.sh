@@ -174,13 +174,16 @@ fi
 case $status in
 0) ;;
 3)
+    # A usable first wheel may already have been extracted before the
+    # second was found missing or damaged. The retry unpacks both anew.
+    rm -rf "$work/new"
     python3 -m venv "$work/venv" || die "python3 -m venv failed (Debian and Ubuntu: install python3-venv)"
     printf '%s\n%s\n' "$ORT" "$TRT" >"$work/wanted.txt"
     echo "depth-runtime: downloading (4 GB unless $wheels has them)..."
     # pip keeps a wheel in TMPDIR while it downloads it. /tmp is memory on
     # most desktops, and smaller than the larger wheel on some.
     mkdir "$work/tmp"
-    TMPDIR="$work/tmp" "$work/venv/bin/pip" download --quiet --disable-pip-version-check --no-deps --require-hashes \
+    TMPDIR="$work/tmp" "$work/venv/bin/pip" download --quiet --no-cache-dir --disable-pip-version-check --no-deps --require-hashes \
         --only-binary :all: --python-version 3.12 --implementation cp --abi cp312 \
         --platform manylinux_2_28_x86_64 --extra-index-url https://pypi.nvidia.com \
         -d "$wheels" -r "$work/wanted.txt" || die "the download failed"

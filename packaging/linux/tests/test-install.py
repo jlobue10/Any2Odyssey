@@ -2412,6 +2412,8 @@ if [ "$1" = -m ] && [ "$2" = venv ]; then
     cat > "$3/bin/pip" <<'PIP'
 #!/bin/sh
 echo reached-pip >&2
+[ ! -d "${{TMPDIR%/tmp}}/new" ] || echo partial-unpack-retained >&2
+printf '%s\\n' "$@" > "$A2O_DEPTH_TEST_NOTES/pip-args"
 printf '%s\\n' "${{TMPDIR:-}}" > "$A2O_DEPTH_TEST_NOTES/pip-tmpdir"
 cat "${{TMPDIR%/tmp}}/pid" > "$A2O_DEPTH_TEST_NOTES/run-pid"
 [ -n "${{A2O_DEPTH_TEST_SOURCE:-}}" ] || exit 1
@@ -2483,6 +2485,8 @@ exec {python} "$@"
                 self.assertIn("the download failed", result.stderr)
                 self.assertFalse((self.data / "depth-runtime").exists())
                 self.assertEqual(self.staging(), [])
+                self.assertNotIn("partial-unpack-retained", result.stderr)
+                self.assertIn("--no-cache-dir", (self.notes / "pip-args").read_text().splitlines())
                 # pip brings the right file: that one is unpacked.
                 result = self.run_setup(str(folder), A2O_DEPTH_TEST_SOURCE=str(self.source))
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
