@@ -71,6 +71,9 @@ struct Slope {
 #[derive(Debug, Default)]
 pub(crate) struct Work {
     slopes: Vec<Slope>,
+    /// What the pixels after the end of the slope last treated were before
+    /// it moved them.
+    beyond: Vec<f32>,
 }
 
 /// The mean colour of `pixels`, each channel rounded down.
@@ -132,6 +135,7 @@ pub(crate) fn refine_row(
     let sloping = |step: f32| step.abs() >= tail;
 
     work.slopes.clear();
+    work.beyond.clear();
     let mut x = 0;
     while x + 1 < w {
         let step = nearness[x + 1] - nearness[x];
@@ -216,6 +220,21 @@ pub(crate) fn refine_row(
                 *near += (side - *near) * part;
             }
         };
+        // A pixel between two edges that both say which side it is on is
+        // moved once, by the later of them: what the edge before made of it
+        // is taken back first. Moved by both, it went three quarters of the
+        // way where each edge was to take it half.
+        if cut < start {
+            let from = cut.max(first);
+            let was = work.beyond.iter().skip(from - floor);
+            for (near, &was) in nearness[from..start].iter_mut().zip(was) {
+                *near = was;
+            }
+        }
+        work.beyond.clear();
+        if let Some(after_end) = nearness.get(end + 1..=last) {
+            work.beyond.extend_from_slice(after_end);
+        }
         for (at, near) in nearness[first..=last].iter_mut().enumerate() {
             let at = first + at;
             if at < cut {
@@ -311,6 +330,31 @@ mod tests {
                 let target = if x < edge { 0.0 } else { 1.0 };
                 assert_eq!(near, (original[x] + target) * 0.5, "edge {edge}, x {x}");
             }
+        }
+    }
+
+    #[test]
+    fn a_pixel_that_two_edges_both_move_is_moved_once() {
+        // The map has a near thing in pixels 14..=20, its edges a slope of
+        // four pixels each; the picture has nothing there but two thin
+        // lines, at pixels 15 and 19. Both edges then say of the pixels
+        // 16..=18 that they belong to the far side. At this scale each edge
+        // is to take its pixels half the way, and those three went three
+        // quarters: first by the one edge, then, from where that had left
+        // them, by the other.
+        let pixels: Vec<_> = (0..40)
+            .map(|x| if x == 15 || x == 19 { FRONT } else { BACK })
+            .collect();
+        let original: Vec<f32> = (0..40)
+            .map(|x| {
+                let x = x as f32;
+                ((x - 10.0) / 4.0).clamp(0.0, 1.0) * ((24.0 - x) / 4.0).clamp(0.0, 1.0)
+            })
+            .collect();
+        let mut depth = original.clone();
+        refine_row(&pixels, &mut depth, 6.0, 4.0, &mut Work::default());
+        for (x, near) in depth.into_iter().enumerate() {
+            assert_eq!(near, original[x] * 0.5, "pixel {x}");
         }
     }
 
