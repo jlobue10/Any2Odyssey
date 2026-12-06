@@ -1073,7 +1073,7 @@ SCALER_RULES=$WINE_LENS/$SCALER_RULES_NAME
 [ -f "$SCALER_RULES" ] || SCALER_RULES=$HERE/wine-lens/$SCALER_RULES_NAME
 scaler_rule_installed() { [ -f "$RULES_DIR/$SCALER_RULES_NAME" ] && cmp -s "$SCALER_RULES" "$RULES_DIR/$SCALER_RULES_NAME"; }
 if [ "$SCALER" = no ]; then
-    if [ -e "$SIDE/scaler.on" ]; then
+    if [ -e "$SIDE/scaler.on" ] || [ -L "$SIDE/scaler.on" ]; then
         run rm -f "$SIDE/scaler.on"
         say "   switched off: the Odyssey 3D output no longer sends the scaler its command"
         [ ! -f "$RULES_DIR/$SCALER_RULES_NAME" ] || say "   the udev rule stays ($RULES_DIR/$SCALER_RULES_NAME); --uninstall asks about removing it"
@@ -1113,8 +1113,8 @@ else
         warn "any2odyssey-scaler is not in $SIDE/build yet: run the Odyssey 3D set-up once more ($WINE_LENS/setup.sh, with a C compiler installed), which builds it"
     if [ -n "$DRY" ]; then
         say "   would make: $SIDE/scaler.on"
-    else
-        : >"$SIDE/scaler.on"
+    elif [ ! -e "$SIDE/scaler.on" ]; then
+        install -T -m600 /dev/null "$SIDE/scaler.on"
     fi
     say "   switched on: the Odyssey 3D output sends the scaler its command before a picture and after it. What the scaler answered is in $SIDE/scaler.log; --no-scaler switches it off, and so does the box \"Scaler 3D mode (experimental)\" on the viewer's page, which shows the same switch."
 fi

@@ -421,6 +421,25 @@ class InstallerTests(unittest.TestCase):
         side = self.root / "data/wine-lens"
         return side, self.system / "etc/udev/rules.d/71-any2odyssey-scaler.rules"
 
+    def test_enabling_the_scaler_does_not_write_through_its_marker(self):
+        side, _ = self.scaler_fixture()
+        side.mkdir(parents=True)
+        (side / "any2odyssey-weaver").touch()
+        target = self.root / "other-file"
+        target.write_text("keep these bytes")
+        marker = side / "scaler.on"
+        marker.symlink_to(target)
+        for existing in [True, False]:
+            if not existing:
+                target.unlink()
+            result = self.install(self.root / "prefix", "--scaler")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue(marker.exists())
+            if existing:
+                self.assertEqual(target.read_text(), "keep these bytes")
+            else:
+                self.assertFalse(target.exists())
+
     def test_the_scaler_step_is_done_only_when_asked_for_and_undone_when_asked(self):
         side, rule = self.scaler_fixture()
         flags = ["--prefix", str(self.root / "prefix"), "--no-deps", "--no-model", "--no-odyssey"]
