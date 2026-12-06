@@ -220,15 +220,6 @@ pub(crate) fn refine_row(
                 put(near, after);
             }
         }
-        // A cut outside the slope: what lies between it and the slope
-        // changes sides.
-        if cut < start {
-            nearness[cut..start].iter_mut().for_each(|n| put(n, after));
-        } else if cut > end + 1 {
-            nearness[end + 1..cut]
-                .iter_mut()
-                .for_each(|n| put(n, before));
-        }
     }
 }
 
@@ -293,6 +284,26 @@ mod tests {
                 );
                 assert_eq!(first_near(&nearness), 97, "cell {cell}, off {off}");
                 assert!(nearness[97..].iter().all(|&n| n == 1.0));
+            }
+        }
+    }
+
+    #[test]
+    fn a_partial_step_extending_beyond_the_slope_blends_each_pixel_once() {
+        // A four-pixel ramp with a colour edge two pixels outside it.
+        // At this scale the depth correction is exactly halfway to the step.
+        for edge in [8, 16] {
+            let pixels: Vec<_> = (0..24)
+                .map(|x| if x < edge { BACK } else { FRONT })
+                .collect();
+            let original: Vec<_> = (0..24)
+                .map(|x| ((x as f32 - 10.0) / 4.0).clamp(0.0, 1.0))
+                .collect();
+            let mut depth = original.clone();
+            refine_row(&pixels, &mut depth, 6.0, 4.0, &mut Work::default());
+            for (x, near) in depth.into_iter().enumerate() {
+                let target = if x < edge { 0.0 } else { 1.0 };
+                assert_eq!(near, (original[x] + target) * 0.5, "edge {edge}, x {x}");
             }
         }
     }
