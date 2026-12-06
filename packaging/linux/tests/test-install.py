@@ -75,6 +75,14 @@ class InstallerTests(unittest.TestCase):
         tools = self.root / "runtime-tools"
         tools.mkdir()
         (tools / "ldconfig").write_text("#!/bin/sh\nexit 1\n")
+        # An interrupted download occupies the space needed by the next run.
+        # Report room only after setup has reclaimed it, independent of /tmp size.
+        stale = data / ".depth-runtime.abandoned"
+        stale.mkdir()
+        (stale / "pid").write_text("2147483647")
+        (tools / "df").write_text(
+            f'#!/bin/sh\nfree=9000000\n[ ! -d {shlex.quote(str(stale))} ] || free=4000000\n'
+            'printf "Filesystem blocks used free\nfixture 10000000 0 %s\n" "$free"\n')
         python = shlex.quote(shutil.which("python3"))
         (tools / "python3").write_text(
             '#!/bin/sh\nif [ "$1" = -m ] && [ "$2" = venv ]; then echo reached-venv >&2; exit 1; fi\n'
