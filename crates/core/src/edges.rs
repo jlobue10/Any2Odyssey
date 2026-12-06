@@ -125,11 +125,17 @@ pub(crate) fn refine_row(
     let tail = steep * TAIL;
     let longest = (MAX_POINTS * cell).ceil() as usize;
 
+    // Whether the step from one pixel to the next is part of a slope. Asked
+    // this way round, a step to or from a value that is not a number is
+    // none: asked as "is it flatter than a tail", it was one, the slope ran
+    // on through the value and carried it to the pixels beside it.
+    let sloping = |step: f32| step.abs() >= tail;
+
     work.slopes.clear();
     let mut x = 0;
     while x + 1 < w {
         let step = nearness[x + 1] - nearness[x];
-        if step.abs() < tail {
+        if !sloping(step) {
             x += 1;
             continue;
         }
@@ -137,7 +143,7 @@ pub(crate) fn refine_row(
         let mut steepest = 0.0f32;
         while x + 1 < w {
             let next = nearness[x + 1] - nearness[x];
-            if next.abs() < tail || (next > 0.0) != (step > 0.0) {
+            if !sloping(next) || (next > 0.0) != (step > 0.0) {
                 break;
             }
             steepest = steepest.max(next.abs());
@@ -386,6 +392,34 @@ mod tests {
             );
             last = now;
         }
+    }
+
+    #[test]
+    fn a_value_that_is_not_a_number_stays_where_it_is_and_reaches_no_other_pixel() {
+        // A hole in the map before an edge, in it, after it, and at either
+        // end of the row; the edge rising, and falling. Next to a falling
+        // edge the hole was taken for the start of the slope and filled with
+        // the depth beside it, and at the end of the row it was taken for
+        // the slope's far side and written over the pixels before it.
+        let (pixels, rising) = row(200, 97, 4, 1);
+        let mirrored: Vec<[u8; 4]> = pixels.iter().rev().copied().collect();
+        let falling: Vec<f32> = rising.iter().rev().copied().collect();
+        for (pixels, slope) in [(&pixels, &rising), (&mirrored, &falling)] {
+            for hole in (0..200).filter(|x| *x < 3 || *x > 196 || (88..112).contains(x)) {
+                let mut nearness = slope.clone();
+                nearness[hole] = f32::NAN;
+                refine_row(pixels, &mut nearness, 50.0, 4.0, &mut Work::default());
+                for (x, near) in nearness.iter().enumerate() {
+                    assert_eq!(near.is_nan(), x == hole, "hole {hole}, pixel {x}");
+                }
+            }
+        }
+        // A row that ends in one, as short as a row can be.
+        let pixels = vec![BACK; 7];
+        let mut nearness = vec![0.5, 0.75, 0.0, 0.25, 0.75, 0.0, f32::NAN];
+        refine_row(&pixels, &mut nearness, 6.0, 7.41, &mut Work::default());
+        assert!(nearness[..6].iter().all(|n| !n.is_nan()), "{nearness:?}");
+        assert!(nearness[6].is_nan());
     }
 
     #[test]
