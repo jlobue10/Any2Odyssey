@@ -56,6 +56,9 @@ const TAIL: f32 = 0.25;
 /// red, green and blue, each 0..=255) for the colour to say where the edge
 /// is. Below it the step goes to the middle of the slope.
 const MIN_CONTRAST: u32 = 24;
+/// How many steps of a row are looked at together for a slope to begin
+/// among them.
+const AHEAD: usize = 16;
 
 /// One slope of a row: the pixels `start..=end` rise or fall from the one
 /// flat to the other.
@@ -138,6 +141,26 @@ pub(crate) fn refine_row(
     work.beyond.clear();
     let mut x = 0;
     while x + 1 < w {
+        // Most of most rows is flat, and a desktop of windows nearly all of
+        // it. The steps ahead are looked at several together, which the
+        // processor does in one go, and passed where none is a slope's:
+        // looked at one after the other, finding no edge in a picture took
+        // four fifths of the time of treating all the edges of a film's.
+        if let Some(ahead) = nearness[x..w].first_chunk::<{ AHEAD + 1 }>() {
+            let any = ahead[1..]
+                .iter()
+                .zip(&ahead[..AHEAD])
+                .fold(false, |any, (next, here)| any | sloping(next - here));
+            if !any {
+                x += AHEAD;
+                continue;
+            }
+            // On to the first of them that is.
+            x += ahead
+                .windows(2)
+                .position(|pair| sloping(pair[1] - pair[0]))
+                .unwrap_or(0);
+        }
         let step = nearness[x + 1] - nearness[x];
         if !sloping(step) {
             x += 1;
@@ -623,6 +646,42 @@ mod tests {
                 (6..=8).contains(&near),
                 "mirrored {mirrored}: {near} pixels near, the thing has 7: {nearness:?}"
             );
+        }
+    }
+
+    #[test]
+    fn where_in_its_row_an_edge_lies_does_not_change_what_is_made_of_it() {
+        // The flat parts of a row are passed several pixels at a time. The
+        // same thin thing, its edges some pixels off the picture's and one
+        // of them at part strength, is put at every place from one such
+        // stride to three: it comes out the same, moved along.
+        let scene = |lead: usize| -> (Vec<[u8; 4]>, Vec<f32>) {
+            let pixels = (0..lead + 90)
+                .map(|x| {
+                    if (lead + 32..lead + 47).contains(&x) {
+                        FRONT
+                    } else {
+                        BACK
+                    }
+                })
+                .collect();
+            let nearness = (0..lead + 90)
+                .map(|x| {
+                    let x = x as f32 - lead as f32;
+                    ((x - 29.0) / 4.0).clamp(0.0, 1.0) * ((51.0 - x) / 9.0).clamp(0.0, 1.0)
+                })
+                .collect();
+            (pixels, nearness)
+        };
+        let (pixels, mut first) = scene(0);
+        let flat = first.clone();
+        refine_row(&pixels, &mut first, 14.0, 4.0, &mut Work::default());
+        assert!(first != flat);
+        for lead in 1..=3 * AHEAD {
+            let (pixels, mut nearness) = scene(lead);
+            refine_row(&pixels, &mut nearness, 14.0, 4.0, &mut Work::default());
+            assert!(nearness[..lead].iter().all(|&n| n == 0.0), "lead {lead}");
+            assert_eq!(nearness[lead..], first[..], "lead {lead}");
         }
     }
 
