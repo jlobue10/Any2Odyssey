@@ -480,6 +480,153 @@ mod tests {
     }
 
     #[test]
+    fn a_change_of_colour_too_faint_to_tell_the_sides_apart_does_not_place_the_step() {
+        // The two sides differ by five in each colour, less than the grain
+        // of a film, and the map has its edge three pixels from where they
+        // meet: the step goes to the middle of the slope, not to the grain.
+        let (_, mut nearness) = row(200, 97, 4, 3);
+        let slope: Vec<usize> = (0..200)
+            .filter(|&x| nearness[x] > 0.01 && nearness[x] < 0.99)
+            .collect();
+        let middle = (slope[0] + slope[slope.len() - 1]) / 2;
+        assert!(middle >= 99, "{middle}");
+        let pixels: Vec<[u8; 4]> = (0..200)
+            .map(|x| if x >= 97 { [25, 45, 65, 255] } else { BACK })
+            .collect();
+        refine_row(&pixels, &mut nearness, 60.0, 4.0, &mut Work::default());
+        assert!(nearness.iter().all(|&n| n == 0.0 || n == 1.0));
+        assert!(first_near(&nearness).abs_diff(middle) <= 1);
+    }
+
+    #[test]
+    fn of_places_the_colours_like_equally_the_step_takes_the_one_nearest_the_slopes_middle() {
+        // A soft edge in the picture: dark, then eight pixels halfway
+        // between, then light. The step costs the same anywhere in the
+        // band; it goes to the middle of the map's slope (pixel 32), not to
+        // where the band begins (28).
+        let pixels: Vec<[u8; 4]> = (0..60)
+            .map(|x| match x {
+                0..=27 => [0, 0, 0, 255],
+                28..=35 => [100, 100, 100, 255],
+                _ => [200, 200, 200, 255],
+            })
+            .collect();
+        let mut nearness: Vec<f32> = (0..60)
+            .map(|x| ((x as f32 - 30.0) / 4.0).clamp(0.0, 1.0))
+            .collect();
+        refine_row(&pixels, &mut nearness, 60.0, 4.0, &mut Work::default());
+        assert!(nearness.iter().all(|&n| n == 0.0 || n == 1.0));
+        assert_eq!(first_near(&nearness), 32);
+    }
+
+    #[test]
+    fn a_map_of_the_pictures_own_size_keeps_its_edges_where_it_has_them() {
+        // The map steps one pixel beside the picture's edge. With a point
+        // of the map for every pixel of the picture, or more, that is where
+        // the map has its edge and it stays; stretched to twice the size,
+        // the same row has its step put on the picture's edge. (A live
+        // screen's rows come here whatever the map's size: nothing but this
+        // keeps a map of the screen's own size as it is.)
+        let pixels: Vec<[u8; 4]> = (0..60)
+            .map(|x| if x >= 30 { FRONT } else { BACK })
+            .collect();
+        let map: Vec<f32> = (0..60).map(|x| if x >= 31 { 1.0 } else { 0.0 }).collect();
+        for cell in [1.0, 0.5] {
+            let mut nearness = map.clone();
+            refine_row(&pixels, &mut nearness, 60.0, cell, &mut Work::default());
+            assert_eq!(nearness, map, "cell {cell}");
+        }
+        let mut nearness = map.clone();
+        refine_row(&pixels, &mut nearness, 60.0, 2.0, &mut Work::default());
+        assert_eq!(first_near(&nearness), 30);
+    }
+
+    #[test]
+    fn a_slope_longer_than_a_models_edge_is_the_scenes_own_and_stays() {
+        // From far to near over five points of the map, steep enough at
+        // this strength to count: a wall seen at an angle, with a line
+        // painted on it. It stays a slope. The same over three points is a
+        // model's edge and becomes a step at the line.
+        let pixels: Vec<[u8; 4]> = (0..80)
+            .map(|x| if x >= 40 { FRONT } else { BACK })
+            .collect();
+        let ramp = |length: f32| -> Vec<f32> {
+            (0..80)
+                .map(|x| ((x as f32 - 30.0) / length).clamp(0.0, 1.0))
+                .collect()
+        };
+        let wall = ramp(20.0);
+        let mut nearness = wall.clone();
+        refine_row(&pixels, &mut nearness, 60.0, 4.0, &mut Work::default());
+        assert_eq!(nearness, wall);
+        let mut nearness = ramp(12.0);
+        refine_row(&pixels, &mut nearness, 60.0, 4.0, &mut Work::default());
+        assert!(nearness.iter().all(|&n| n == 0.0 || n == 1.0));
+        assert_eq!(first_near(&nearness), 40);
+    }
+
+    #[test]
+    fn a_rise_followed_at_once_by_a_fall_is_two_edges_and_what_lies_between_stays_near() {
+        // Something one point of the map wide: the map rises to it and
+        // falls again with no flat between. Taken for one slope, from far
+        // to far, it would be levelled.
+        let pixels: Vec<[u8; 4]> = (0..50)
+            .map(|x| if (22..=26).contains(&x) { FRONT } else { BACK })
+            .collect();
+        let mut nearness: Vec<f32> = (0..50)
+            .map(|x| (1.0 - (x as f32 - 24.0).abs() / 4.0).max(0.0))
+            .collect();
+        refine_row(&pixels, &mut nearness, 60.0, 4.0, &mut Work::default());
+        assert!(nearness.iter().all(|&n| n == 0.0 || n == 1.0));
+        assert_eq!(nearness[24], 1.0);
+        let near = nearness.iter().filter(|&&n| n == 1.0).count();
+        assert!((3..=5).contains(&near), "{near}: {nearness:?}");
+        assert!(nearness[..20]
+            .iter()
+            .chain(&nearness[29..])
+            .all(|&n| n == 0.0));
+    }
+
+    #[test]
+    fn an_edge_takes_neither_colours_nor_its_step_from_beyond_the_edge_beside_it() {
+        // A thin thing before two backgrounds: dark on its one side, nearly
+        // its own colour on the other. In the map its two edges are two
+        // pixels apart. Were an edge to look past the other for the colour
+        // of the thing's side, it would find the dark background there,
+        // take the thing itself for the background it resembles, and level
+        // it. Seen from both sides: each edge is once the first of the row
+        // and once the second.
+        const LIKE: [u8; 4] = [200, 170, 60, 255];
+        let pixels: Vec<[u8; 4]> = (0..50)
+            .map(|x| match x {
+                0..=21 => BACK,
+                22..=28 => FRONT,
+                _ => LIKE,
+            })
+            .collect();
+        let map: Vec<f32> = (0..50)
+            .map(|x| {
+                let x = x as f32;
+                ((x - 20.0) / 4.0).clamp(0.0, 1.0) * ((31.0 - x) / 4.0).clamp(0.0, 1.0)
+            })
+            .collect();
+        for mirrored in [false, true] {
+            let (mut pixels, mut nearness) = (pixels.clone(), map.clone());
+            if mirrored {
+                pixels.reverse();
+                nearness.reverse();
+            }
+            refine_row(&pixels, &mut nearness, 60.0, 4.0, &mut Work::default());
+            assert!(nearness.iter().all(|&n| n == 0.0 || n == 1.0));
+            let near = nearness.iter().filter(|&&n| n == 1.0).count();
+            assert!(
+                (6..=8).contains(&near),
+                "mirrored {mirrored}: {near} pixels near, the thing has 7: {nearness:?}"
+            );
+        }
+    }
+
+    #[test]
     fn rows_of_every_length_and_content_are_refined_without_a_panic() {
         // A cheap generator: the same rows every run.
         let mut state = 0x2545_f491u32;
