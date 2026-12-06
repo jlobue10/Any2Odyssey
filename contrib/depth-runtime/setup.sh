@@ -69,6 +69,18 @@ PYTHON
 [ "$status" -lt 128 ] || die "python3 was ended by signal $((status - 128)) while it opened the libraries of CUDA 13 and cuDNN 9 (libcudart.so.13, libcublas.so.13, libcurand.so.10, libcudnn.so.9): one of them is damaged, as an interrupted installation leaves it. Install them again."
 [ "$status" = 0 ] || exit 1
 
+# What an earlier run left when it was ended outright (kill -9, a power cut):
+# gigabytes that nothing shows. Each run notes its process in its folder; a
+# folder without the note (1.0.5's and 1.0.6's script) goes when it is days old.
+for stale in "$data"/.depth-runtime.*; do
+    if [ -f "$stale/pid" ]; then
+        ! kill -0 "$(cat "$stale/pid")" 2>/dev/null || continue
+    else
+        [ -n "$(find "$stale" -prune -mtime +1 2>/dev/null)" ] || continue
+    fi
+    rm -rf "$stale" || echo "depth-runtime: could not remove $stale, which an earlier run left" >&2
+done
+
 # Room while it runs: pip keeps a wheel beside the copy it delivers (twice
 # 3.7 GB), and the wheels stay until what is kept of them is unpacked.
 need=8
@@ -81,18 +93,6 @@ case $free in
         die "$data has $((free / 1048576)) GB free, and this needs $need GB there while it runs (2.8 GB afterwards)"
     ;;
 esac
-
-# What an earlier run left when it was ended outright (kill -9, a power cut):
-# gigabytes that nothing shows. Each run notes its process in its folder; a
-# folder without the note (1.0.5's and 1.0.6's script) goes when it is days old.
-for stale in "$data"/.depth-runtime.*; do
-    if [ -f "$stale/pid" ]; then
-        ! kill -0 "$(cat "$stale/pid")" 2>/dev/null || continue
-    else
-        [ -n "$(find "$stale" -prune -mtime +1 2>/dev/null)" ] || continue
-    fi
-    rm -rf "$stale" || echo "depth-runtime: could not remove $stale, which an earlier run left" >&2
-done
 
 work=$(mktemp -d "$data/.depth-runtime.XXXXXX")
 trap 'rm -rf "$work"' EXIT
