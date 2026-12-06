@@ -107,7 +107,7 @@ cargo tree -p any2odyssey --target x86_64-pc-windows-msvc -e normal --prefix non
 | `parking_lot` | 0.12.5 | MIT OR Apache-2.0 |
 | `parking_lot_core` | 0.9.12 | MIT OR Apache-2.0 |
 | `percent-encoding` | 2.3.2 | MIT OR Apache-2.0 |
-| `pin-project-lite` | 0.2.17 | Apache-2.0 OR MIT |
+| `pin-project-lite` | 0.2.19 | Apache-2.0 OR MIT |
 | `png` | 0.18.1 | MIT OR Apache-2.0 |
 | `potential_utf` | 0.1.6 | Unicode-3.0 |
 | `powerfmt` | 0.2.1 | MIT OR Apache-2.0 |
@@ -292,7 +292,7 @@ The notices are the copyright lines of the license and copyright files in each c
 | `parking_lot` 0.12.5 | MIT | `Copyright (c) 2016 The Rust Project Developers` |
 | `parking_lot_core` 0.9.12 | MIT | `Copyright (c) 2016 The Rust Project Developers` |
 | `percent-encoding` 2.3.2 | MIT | `Copyright (c) 2013-2025 The rust-url developers` |
-| `pin-project-lite` 0.2.17 | MIT | no notice and no authors field in the package |
+| `pin-project-lite` 0.2.19 | MIT | no notice and no authors field in the package |
 | `png` 0.18.1 | MIT | `Copyright (c) 2015 nwin` |
 | `potential_utf` 0.1.6 | Unicode-3.0 | `Copyright © 2020-2024 Unicode, Inc.` |
 | `powerfmt` 0.2.1 | MIT | `Copyright 2023 Jacob Pratt et al.` |
