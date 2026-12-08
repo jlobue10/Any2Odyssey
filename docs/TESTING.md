@@ -142,9 +142,17 @@ Useful evidence to collect while testing: `companion.log` (with `companion.old.l
 
 ## Pending hardware verification
 
-The changes made in 0.9.1 to 1.0.7 (audit rounds 11 to 25, the Windows setup program, and the five pull requests of 1.0.0) and what 1.1.0 adds beyond what its own paragraph says was seen are covered by the tests above and have not been run with Wine, the camera, the lens, the monitor or a real Wayland desktop. These checks are still to do, on a dual-boot PC with a G90XF; record the results in `CHANGELOG.md`.
+The changes made in 0.9.1 to 1.0.7 (audit rounds 11 to 25, the Windows setup program, and the five pull requests of 1.0.0) and what 1.1.0 and 1.1.1 add beyond what their own paragraphs say was seen are covered by the tests above and have not been run with Wine, the camera, the lens, the monitor or a real Wayland desktop. These checks are still to do, on a dual-boot PC with a G90XF; record the results in `CHANGELOG.md`.
 
 Some of the Windows checks below end with a note *Seen in a window*. In audit round 22 the Windows controls were run in their own window on Windows 11 without the monitor: a build with no conversion engine, on a desktop that is never shown, with input posted to the window as messages, a display scale of 150 or 200 % given to the window by the message Windows sends for one, and pictures taken by the program itself. What a note names was seen there; what it names as not seen is still to do, and so is every item without a note.
+
+New in 1.1.1 (the Odyssey 3D under Wine 11.23, and the corrections of an audit round. On the monitor's own PC, CachyOS with Wine 11.23 and three monitors, on 2026-12-07: Leia's service listed the monitors, named the Odyssey and got the lens board ready, and the person at the seat then had the 3D picture again. Nothing else of 1.1.1 was looked at there one by one, and nothing of it under an older Wine):
+
+- Linux, G90XF, Wine 11.23 or newer: start the Odyssey 3D output. The lens switches and the picture comes. The newest file in the prefix's `ProgramData/Simulated Reality/Server/Log` has `Number of connected SR monitors: 1` and no line `Unable to get list of monitors`.
+- The same under Wine 11.22 or older, where the monitor entries used to be hidden another way: the output starts as before.
+- Linux, a film on a live screen with AI depth: motion is as even as in 1.1.0 (the wait for a film frame's depth map now counts from the frame's capture; not measured on the monitor).
+- Linux, **Fine edges** ticked: the picture is as in 1.1.0, apart from thin strips between two edges close together.
+- Linux, **Scaler 3D mode (experimental)**: ticking and clearing the box switches the mode as in 1.1.0, also where `scaler.on` is a link.
 
 New in 1.1.0 (three things from odysseyvk-linux, each off until chosen. On the monitor's own PC, CachyOS with KDE Plasma 6.8, the person at the seat used all three on 2026-11-27 with a live screen through the Odyssey 3D output: the scaler's mode on and off around a picture with the rule installed by hand, the box and the status line; the shortcut keys after their bindings were set right in Plasma itself, the words in the picture and the sliders following; fine edges left on. The checks below are what was seen there, to be seen again elsewhere, and what was not: the installer's `--scaler` on a real system, the keys at a first request to Plasma's portal, another desktop, a still image, and any measurement of fine edges):
 

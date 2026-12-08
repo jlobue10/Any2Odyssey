@@ -2,6 +2,26 @@
 
 Any2Odyssey follows [Semantic Versioning](https://semver.org/). Versions continue from Any2Odd 0.7.3, whose own changelog ships with its source archive on [itch.io](https://zhandragon.itch.io/any2odd).
 
+## 1.1.1 (2026-12-07)
+
+A repair for Wine 11.23, which stopped the Linux Odyssey 3D output altogether, and the corrections of an audit round over 1.1.0 (#210 to #217). After updating, run the Odyssey 3D set-up once more with no 3D picture showing and the Windows drive mounted (`any2odyssey-setup`, or `install.sh` from the archive): the repair is in a script that the set-up installs.
+
+### Fixed
+
+- **Linux, Odyssey 3D output with Wine 11.23: the lens never switched and the output never started.** Leia's service needs each monitor's registry entry to carry the monitor's own name, and the set-up writes those entries at every start beside Wine's own. Up to Wine 11.22 Wine's monitor scan passed them over, because their class was the monitor class written in lowercase. Wine 11.23 takes them for monitors all the same, counts every monitor twice and hands out the primary one with a null handle; Leia's session then gave up on its list of monitors, the service never looked for the lens board, and every start waited a minute and failed. The entries are now filed under the system class, which Leia's code does not look at. Found and checked on 2026-12-07 on the monitor's own PC (CachyOS, Wine 11.23, three monitors): Leia's service lists the three monitors again, names the Odyssey as its 3D monitor and gets the lens board ready, and the person at the seat had the 3D picture again. Not run under an older Wine since the change.
+- **Linux, live screen: the wait for a film frame's depth map counts from the frame's capture** (#215). The wait began anew after the frame had been queued and prepared, so a frame already 12 ms old could still wait 19 ms and leave 2 ms of the 14 ms kept for drawing. Covered by the pacing test; not measured on the monitor.
+- **Linux, fine edges: a boundary outside a depth ramp is blended once** (#211). In the stretch between the two it was blended twice, which at half strength gave three quarters of the correction and a step of its own.
+- **Linux, fine edges: a pixel between two edges close together is moved once, and a depth value that is not a number stays in its own pixel** (#217).
+- **Linux, scaler 3D mode: switching it on no longer writes through its marker** (#210). Where `scaler.on` was a link, the installer emptied the file it pointed at. The box and the installer now leave a marker that is there alone and make a new one for a missing or dangling entry.
+- **Linux, depth runtime set-up: downloads left by an interrupted run are removed before the free space is counted** (#212), where they could make every later run stop for lack of space; **and what was unpacked from a damaged wheel is thrown away before it is fetched again** (#214).
+- **AI depth: a model file replaced by another of the same size and time is checked again** (#213). The note of a checked file now also holds its device, inode and change time.
+
+### Changed
+
+- **Linux, fine edges: the flat parts of a row are passed sixteen pixels at a time** (#217): between a fifth and a half of the cost, with no picture changed by a bit; and tests for six of the method's rules that had none.
+- Dependencies: `pin-project-lite` 0.2.19 (0.2.17 was yanked) (#216).
+- Dependencies: `serde_json` 1.0.157, for two advisories published against 1.0.154 on the day of this release (RUSTSEC-2026-0649, on `RawValue` read from a map, which the program does not do, and RUSTSEC-2026-0650, a stack overflow when a `Value` is parsed from deeply nested input).
+
 ## 1.1.0 (2026-11-27)
 
 Three things taken from [odysseyvk-linux](https://github.com/the-cave-dweller/Odyssey3d-linux) (the-cave-dweller, MIT), a native Linux player for the same monitor that talks to its hardware itself: fine depth edges, global shortcuts with the keys of the Odyssey 3D Hub, and the switch of the scaler's 3D mode (#206, #207, #208). All three are off until chosen. All three were used on the monitor's own PC on 2026-11-27 (CachyOS, KDE Plasma 6.8, the Odyssey 3D output with a live screen) by the person at the seat; what was seen there is said with each, and `docs/TESTING.md` has what was not.

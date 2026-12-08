@@ -56,6 +56,34 @@ class MkedidTests(unittest.TestCase):
         for maker in range(0x10000):
             self.assertRegex(self.tool.model_of(edid(maker)), r"\A[@A-Z_]{3}1234\Z")
 
+    def test_the_entries_of_its_own_are_not_in_the_monitor_class(self):
+        # Wine 11.23's monitor scan takes every entry of the monitor class for a monitor, however the class
+        # is written, and then hands out the primary monitor with a null handle: Leia's session gave up on
+        # the whole list, and the lens board was never looked for. An entry with no class at all is no way
+        # out: that Wine's SetupDi lists none of its interfaces.
+        samsung = edid((19 << 10) | (1 << 5) | 13)
+        self.tool.xrandr_monitors = lambda: [("DP-1", 3840, 2160, 0, 0)]
+        self.tool.edid_of = lambda connector: samsung
+        probe, out = self.root / "probe-class", self.root / "out-class.reg"
+        probe.write_text("0001 \\\\.\\DISPLAY1 3840x2160 at 0,0 id=[]\n")
+        stderr, sys.stderr = sys.stderr, open(os.devnull, "w")
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", ResourceWarning)
+                self.tool.main(str(probe), str(out))
+        finally:
+            sys.stderr.close()
+            sys.stderr = stderr
+        lines = [line.rstrip("\r") for line in out.read_text().split("\n")]
+        at = lines.index("[HKEY_LOCAL_MACHINE\\System\\CurrentControlSet\\Enum\\DISPLAY\\SAM1234\\0000&0000]")
+        entry = lines[at + 1:lines.index("", at)]
+        classes = [line.split("=", 1)[1].strip('"') for line in entry if line.startswith(('"Class"=', '"ClassGUID"='))]
+        self.assertEqual(len(classes), 2, entry)
+        self.assertNotIn("monitor", [c.lower() for c in classes])
+        self.assertNotIn("{4d36e96e-e325-11ce-bfc1-08002be10318}", [c.lower() for c in classes])
+        # (and the class they are filed under has its key)
+        self.assertIn("[HKEY_LOCAL_MACHINE\\System\\CurrentControlSet\\Control\\Class\\" + classes[1] + "]", lines)
+
     def test_a_malformed_maker_does_not_break_the_registry_file(self):
         # 27, 28 and 29 are the three values that used to come out as "[", "\" and "]".
         malformed = edid((27 << 10) | (28 << 5) | 29)
