@@ -12,6 +12,9 @@ pub struct Tray {
     icon: TrayIcon,
     toggle_item: MenuItem,
     keep_item: CheckMenuItem,
+    /// Last (wanted, keep_on_top) pair pushed into the native menu, so the
+    /// per-frame sync call does not churn menu state when nothing changed.
+    synced: Option<(bool, bool)>,
 }
 
 struct Ids {
@@ -73,11 +76,17 @@ impl Tray {
             icon,
             toggle_item,
             keep_item,
+            synced: None,
         })
     }
 
     /// Keep dynamic items in sync with state (called from the GUI thread).
-    pub fn sync(&self, wanted: bool, keep_on_top: bool) {
+    /// Native menu updates churn the menu context, so only push on change —
+    /// the same guard the check item already had, extended to text and tooltip.
+    pub fn sync(&mut self, wanted: bool, keep_on_top: bool) {
+        if self.synced == Some((wanted, keep_on_top)) {
+            return;
+        }
         self.toggle_item
             .set_text(if wanted { "Turn 3D off" } else { "Turn 3D on" });
         if self.keep_item.is_checked() != keep_on_top {
@@ -87,6 +96,7 @@ impl Tray {
             "Any2Odyssey — {}",
             if wanted { "on" } else { "off" }
         )));
+        self.synced = Some((wanted, keep_on_top));
     }
 }
 

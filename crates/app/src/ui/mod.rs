@@ -508,7 +508,7 @@ impl eframe::App for App {
             self.page = Page::Help;
         }
         #[cfg(windows)]
-        if let Some(tray) = &self.tray {
+        if let Some(tray) = self.tray.as_mut() {
             let c = self.core.lock().expect("core");
             tray.sync(c.wanted(), c.prefs.keep_overlay_on_top);
         }
