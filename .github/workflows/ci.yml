@@ -10,6 +10,11 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
 
+# Least privilege: CI only reads the repo. The token still covers checkout,
+# the cache service and artifact upload (those use the runtime token).
+permissions:
+  contents: read
+
 jobs:
   windows:
     name: Windows x64 (build, test, lint, package)
