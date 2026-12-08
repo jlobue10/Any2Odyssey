@@ -124,7 +124,7 @@ fn locate_model() -> Result<(PathBuf, Origin), String> {
 /// trusted as this program itself and free to be another build of the model.
 ///
 /// Reading 99 MB takes a moment, so the answer is remembered for as long as
-/// the file keeps its size and time (`VERIFIED`): one reading per run.
+/// the file keeps its identity and change timestamps (`VERIFIED`).
 /// Blocks: the caller is the thread that loads the model, never the UI's.
 fn verify_installed(model: &Path, origin: Origin, expected: &str) -> Result<(), String> {
     static VERIFIED: Mutex<Option<(Identity, String)>> = Mutex::new(None);
@@ -132,7 +132,15 @@ fn verify_installed(model: &Path, origin: Origin, expected: &str) -> Result<(), 
 }
 
 /// What a file is recognized by between two looks at it.
-type Identity = (PathBuf, u64, Option<std::time::SystemTime>);
+#[derive(PartialEq, Eq)]
+struct Identity {
+    path: PathBuf,
+    device: u64,
+    inode: u64,
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    changed: (i64, i64),
+}
 
 fn verify_installed_with(
     model: &Path,
@@ -145,13 +153,22 @@ fn verify_installed_with(
     }
     let unreadable =
         |e: std::io::Error| format!("Could not read the depth model {}: {e}", model.display());
-    let metadata = std::fs::metadata(model).map_err(unreadable)?;
-    let identity = (model.to_owned(), metadata.len(), metadata.modified().ok());
+    use std::os::unix::fs::MetadataExt;
+    let file = std::fs::File::open(model).map_err(unreadable)?;
+    let metadata = file.metadata().map_err(unreadable)?;
+    let identity = Identity {
+        path: model.to_owned(),
+        device: metadata.dev(),
+        inode: metadata.ino(),
+        len: metadata.len(),
+        modified: metadata.modified().ok(),
+        changed: (metadata.ctime(), metadata.ctime_nsec()),
+    };
     let mut verified = verified.lock().unwrap_or_else(|e| e.into_inner());
     let actual = match &*verified {
         Some((known, actual)) if *known == identity => actual.clone(),
         _ => {
-            let actual = any2odyssey_core::engine::sha256_hex(model).map_err(unreadable)?;
+            let actual = any2odyssey_core::engine::sha256_reader(file).map_err(unreadable)?;
             *verified = Some((identity, actual.clone()));
             actual
         }
@@ -3151,19 +3168,16 @@ mod tests {
         assert_eq!(check(Origin::Data, &expected), Ok(()));
         assert_eq!(check(Origin::Data, &expected.to_uppercase()), Ok(()));
 
-        // Remembered by size and time: the file is not read a second time.
-        // (Same length, and the time put back, to show it.)
-        std::fs::write(&model, b"THE MODEL").unwrap();
-        let file = std::fs::File::options().write(true).open(&model).unwrap();
-        file.set_modified(written).unwrap();
-        drop(file);
-        assert_eq!(check(Origin::Data, &expected), Ok(()));
-
-        // A file that has changed is read again, and refused with what to do.
-        let file = std::fs::File::options().write(true).open(&model).unwrap();
-        file.set_modified(written + std::time::Duration::from_secs(2))
+        // A replacement can keep both the length and the original timestamp.
+        let replacement = dir.path().join("restored.onnx");
+        std::fs::write(&replacement, b"THE MODEL").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&replacement)
+            .unwrap()
+            .set_modified(written)
             .unwrap();
-        drop(file);
+        std::fs::rename(replacement, &model).unwrap();
         let error = check(Origin::Data, &expected).unwrap_err();
         assert!(error.contains("--install-depth-model"), "{error}");
         assert!(

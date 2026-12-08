@@ -37,9 +37,13 @@ pub enum EngineError {
 }
 
 pub fn sha256_hex(path: &Path) -> std::io::Result<String> {
-    let mut file = std::fs::File::open(path)?;
+    sha256_reader(std::fs::File::open(path)?)
+}
+
+/// Hash an open input so callers can inspect metadata on the same file.
+pub fn sha256_reader(mut input: impl std::io::Read) -> std::io::Result<String> {
     let mut hasher = Sha256::new();
-    std::io::copy(&mut file, &mut hasher)?;
+    std::io::copy(&mut input, &mut hasher)?;
     Ok(hasher
         .finalize()
         .iter()

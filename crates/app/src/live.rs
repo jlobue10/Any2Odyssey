@@ -431,11 +431,16 @@ impl Answered {
     /// Any other screen waits only for maps that are there at once.
     /// Nothing before the model has answered (its first answer takes
     /// seconds), and nothing where it is slow: a processor's model.
-    fn worth_waiting(&self, film: Option<Duration>) -> Option<Duration> {
+    fn worth_waiting(&self, film: Option<Duration>, frame_age: Duration) -> Option<Duration> {
         let took = self.took?;
         match film {
             Some(gap) => {
-                let longest = gap.checked_sub(Answered::PICTURE)?;
+                // Scaling, queueing and preparing the model input have already
+                // spent part of the interval since capture.
+                let longest = gap.checked_sub(Answered::PICTURE + frame_age)?;
+                if longest.is_zero() {
+                    return None;
+                }
                 (took * 2 <= gap).then(|| (took * 3 / 2 + Duration::from_millis(2)).min(longest))
             }
             None => (took <= Answered::AT_ONCE).then(|| took * 2 + Duration::from_millis(2)),
@@ -1061,14 +1066,19 @@ fn render_loop(frames: &Frames, shared: &Shared) {
             // How long this frame's own map is worth waiting for, by the
             // maps before it (`Answered`).
             let calm = pace.calm();
-            let wait = new_frame
-                .then(|| lock(&shared.answered).worth_waiting(calm))
-                .flatten();
             let from = times::wanted().then(Instant::now);
             lock(&shared.for_model).give(&mut small, size, found.serial, found.detail);
             shared.model_wanted.notify_one();
-            if let Some(wait) = wait {
-                let until = Instant::now() + wait;
+            let wait = new_frame
+                .then(|| {
+                    let answered = lock(&shared.answered);
+                    let now = Instant::now();
+                    let age =
+                        arrived.map_or(Duration::ZERO, |at| now.saturating_duration_since(at));
+                    answered.worth_waiting(calm, age).map(|budget| now + budget)
+                })
+                .flatten();
+            if let Some(until) = wait {
                 let mut answered = lock(&shared.answered);
                 while answered.serial != found.serial && !shared.stop.load(Ordering::Relaxed) {
                     let Some(left) = until.checked_duration_since(Instant::now()) else {
@@ -3556,34 +3566,48 @@ mod tests {
         let mut answered = Answered::default();
         // Before the model has answered once: its first answer takes
         // seconds, and nothing is known of the next.
-        assert_eq!(answered.worth_waiting(film), None);
+        assert_eq!(answered.worth_waiting(film, Duration::ZERO), None);
         // As measured at the finest detail with TensorRT: 15 ms a map, 19
         // at the most. One and a half times that and 2 ms covers it.
         answered.note(1, ms(15));
-        assert_eq!(answered.worth_waiting(film), Some(us(24_500)));
+        assert_eq!(
+            answered.worth_waiting(film, Duration::ZERO),
+            Some(us(24_500))
+        );
         // A video of 30 a second leaves less: its picture is still made
         // before the next frame.
-        assert_eq!(answered.worth_waiting(Some(us(33_300))), Some(us(19_300)));
+        assert_eq!(
+            answered.worth_waiting(Some(us(33_300)), Duration::ZERO),
+            Some(us(19_300))
+        );
+        // The same 30 fps frame taken 12 ms after capture has 7.3 ms
+        // left for depth. Once the render reserve is reached it cannot wait.
+        assert_eq!(
+            answered.worth_waiting(Some(us(33_300)), ms(12)),
+            Some(us(7_300))
+        );
+        assert_eq!(answered.worth_waiting(Some(us(33_300)), us(19_300)), None);
+        assert_eq!(answered.worth_waiting(Some(us(33_300)), ms(20)), None);
         // 60 a second is no film, and a desktop or a game is not made
         // later by a map that takes 15 ms...
-        assert_eq!(answered.worth_waiting(None), None);
+        assert_eq!(answered.worth_waiting(None, Duration::ZERO), None);
         // ...only by one that is there almost at once.
         let mut at_once = Answered::default();
         at_once.note(1, ms(1));
-        assert_eq!(at_once.worth_waiting(None), Some(ms(4)));
+        assert_eq!(at_once.worth_waiting(None, Duration::ZERO), Some(ms(4)));
         // The CUDA provider at the finest detail with the GPU also
         // weaving (40 ms was measured), or a processor: a film's picture
         // is made as before, with the map there is.
         let mut slow = Answered::default();
         slow.note(1, ms(40));
-        assert_eq!(slow.worth_waiting(film), None);
+        assert_eq!(slow.worth_waiting(film, Duration::ZERO), None);
         // One slow answer among quick ones (the GPU busy for a moment)
         // does not end the waiting, and several do.
         answered.note(2, ms(35));
         assert_eq!(answered.took, Some(ms(20)));
-        assert!(answered.worth_waiting(film).is_some());
+        assert!(answered.worth_waiting(film, Duration::ZERO).is_some());
         answered.note(3, ms(35));
-        assert_eq!(answered.worth_waiting(film), None);
+        assert_eq!(answered.worth_waiting(film, Duration::ZERO), None);
         assert_eq!(answered.serial, 3);
     }
 

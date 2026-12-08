@@ -52,9 +52,8 @@ impl Scaler {
 
     /// Whether the output is to switch the mode.
     pub fn chosen(&self) -> bool {
-        // (as the helper asks: anything of that name)
-        self.file(CHOSEN)
-            .is_some_and(|chosen| chosen.symlink_metadata().is_ok())
+        // Match the helper's shell test -e, including its handling of dangling links.
+        self.file(CHOSEN).is_some_and(|chosen| chosen.exists())
     }
 
     /// Make the choice. It counts from the next start of the output.
@@ -66,11 +65,10 @@ impl Scaler {
             ));
         };
         if on {
-            std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(chosen)
-                .map(drop)
+            if chosen.exists() {
+                return Ok(());
+            }
+            fsutil::write_atomic(&chosen, b"")
         } else {
             match std::fs::remove_file(chosen) {
                 Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
@@ -132,6 +130,20 @@ mod tests {
         std::fs::create_dir(dir.path().join("build")).unwrap();
         std::fs::write(dir.path().join("build/any2odyssey-scaler"), "").unwrap();
         assert!(scaler.installed());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn enabling_a_dangling_marker_leaves_its_missing_target_alone() {
+        let (dir, helper) = side();
+        let scaler = Scaler::beside(Some(&helper));
+        let target = dir.path().join("missing");
+        let marker = dir.path().join(CHOSEN);
+        std::os::unix::fs::symlink(&target, &marker).unwrap();
+        assert!(!scaler.chosen());
+        scaler.choose(true).unwrap();
+        assert!(scaler.chosen() && marker.is_file());
+        assert!(!target.exists());
     }
 
     #[cfg(unix)]

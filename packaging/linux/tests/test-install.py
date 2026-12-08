@@ -75,6 +75,14 @@ class InstallerTests(unittest.TestCase):
         tools = self.root / "runtime-tools"
         tools.mkdir()
         (tools / "ldconfig").write_text("#!/bin/sh\nexit 1\n")
+        # An interrupted download occupies the space needed by the next run.
+        # Report room only after setup has reclaimed it, independent of /tmp size.
+        stale = data / ".depth-runtime.abandoned"
+        stale.mkdir()
+        (stale / "pid").write_text("2147483647")
+        (tools / "df").write_text(
+            f'#!/bin/sh\nfree=9000000\n[ ! -d {shlex.quote(str(stale))} ] || free=4000000\n'
+            'printf "Filesystem blocks used free\nfixture 10000000 0 %s\n" "$free"\n')
         python = shlex.quote(shutil.which("python3"))
         (tools / "python3").write_text(
             '#!/bin/sh\nif [ "$1" = -m ] && [ "$2" = venv ]; then echo reached-venv >&2; exit 1; fi\n'
@@ -420,6 +428,25 @@ class InstallerTests(unittest.TestCase):
         (self.system / "etc/udev/rules.d").mkdir(parents=True)
         side = self.root / "data/wine-lens"
         return side, self.system / "etc/udev/rules.d/71-any2odyssey-scaler.rules"
+
+    def test_enabling_the_scaler_does_not_write_through_its_marker(self):
+        side, _ = self.scaler_fixture()
+        side.mkdir(parents=True)
+        (side / "any2odyssey-weaver").touch()
+        target = self.root / "other-file"
+        target.write_text("keep these bytes")
+        marker = side / "scaler.on"
+        marker.symlink_to(target)
+        for existing in [True, False]:
+            if not existing:
+                target.unlink()
+            result = self.install(self.root / "prefix", "--scaler")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue(marker.exists())
+            if existing:
+                self.assertEqual(target.read_text(), "keep these bytes")
+            else:
+                self.assertFalse(target.exists())
 
     def test_the_scaler_step_is_done_only_when_asked_for_and_undone_when_asked(self):
         side, rule = self.scaler_fixture()
@@ -2412,6 +2439,8 @@ if [ "$1" = -m ] && [ "$2" = venv ]; then
     cat > "$3/bin/pip" <<'PIP'
 #!/bin/sh
 echo reached-pip >&2
+[ ! -d "${{TMPDIR%/tmp}}/new" ] || echo partial-unpack-retained >&2
+printf '%s\\n' "$@" > "$A2O_DEPTH_TEST_NOTES/pip-args"
 printf '%s\\n' "${{TMPDIR:-}}" > "$A2O_DEPTH_TEST_NOTES/pip-tmpdir"
 cat "${{TMPDIR%/tmp}}/pid" > "$A2O_DEPTH_TEST_NOTES/run-pid"
 [ -n "${{A2O_DEPTH_TEST_SOURCE:-}}" ] || exit 1
@@ -2483,6 +2512,8 @@ exec {python} "$@"
                 self.assertIn("the download failed", result.stderr)
                 self.assertFalse((self.data / "depth-runtime").exists())
                 self.assertEqual(self.staging(), [])
+                self.assertNotIn("partial-unpack-retained", result.stderr)
+                self.assertIn("--no-cache-dir", (self.notes / "pip-args").read_text().splitlines())
                 # pip brings the right file: that one is unpacked.
                 result = self.run_setup(str(folder), A2O_DEPTH_TEST_SOURCE=str(self.source))
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
