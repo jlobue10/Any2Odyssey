@@ -25,7 +25,7 @@ use crate::engine::{self, EngineLibrary};
 use crate::ipc::{Event, InstanceGuard};
 use crate::mirror::{self, Mirror, TIMER_OVERLAY, TIMER_POLL, TIMER_UPDATE, WM_FRAME_ARRIVED};
 use crate::overlay::OverlayController;
-use crate::processes::{current_pid, is_pid_alive};
+use crate::processes::{current_pid, ParentWatch};
 use crate::win;
 
 fn report(state: &str) {
@@ -190,6 +190,10 @@ fn run_inner(
         surface.close();
     };
 
+    // Open the parent once and hold the handle: PID reuse within the poll
+    // window cannot then impersonate the GUI. An unopenable PID counts as
+    // dead, so the first poll shuts down exactly like the old check did.
+    let parent = ParentWatch::open(parent_pid);
     let mut overlay_deadline = DispatchDeadline::new(Instant::now(), Duration::from_millis(100));
     let mut poll_deadline = DispatchDeadline::new(Instant::now(), Mirror::poll_interval());
     let mut msg = MSG::default();
@@ -198,7 +202,7 @@ fn run_inner(
         // so sustained capture cannot starve stop, liveness or overlay checks.
         let now = Instant::now();
         if poll_deadline.due(now) {
-            let alive = is_pid_alive(parent_pid);
+            let alive = parent.as_ref().is_some_and(ParentWatch::alive);
             if stop_event.is_signaled() || !alive || engine::ENGINE_CLOSED.load(Ordering::Acquire) {
                 shutdown(&mut surface, &mut started);
                 continue;
