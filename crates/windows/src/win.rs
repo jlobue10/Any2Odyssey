@@ -72,12 +72,14 @@ pub fn foreground() -> HWND {
 pub fn title(h: HWND) -> String {
     let mut buf = [0u16; 512];
     let n = unsafe { GetWindowTextW(h, &mut buf) };
-    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+    // A cross-process WM_GETTEXT answer can claim more characters than the
+    // buffer holds; clamp instead of panicking on a lying window procedure.
+    String::from_utf16_lossy(&buf[..n.clamp(0, buf.len() as i32) as usize])
 }
 pub fn class_name(h: HWND) -> String {
     let mut buf = [0u16; 256];
     let n = unsafe { GetClassNameW(h, &mut buf) };
-    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+    String::from_utf16_lossy(&buf[..n.clamp(0, buf.len() as i32) as usize])
 }
 pub fn set_title(h: HWND, text: &str) -> windows::core::Result<()> {
     unsafe { SetWindowTextW(h, PCWSTR(wide(text).as_ptr())) }
