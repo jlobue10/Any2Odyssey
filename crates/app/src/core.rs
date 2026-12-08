@@ -89,8 +89,19 @@ pub struct Core {
 }
 
 impl Core {
-    pub fn new(logger: Logger, events: Option<ControlEvents>, start_requested: bool) -> Core {
-        let prefs = load_preferences(&logger);
+    pub fn new(
+        logger: Logger,
+        events: Option<ControlEvents>,
+        start_requested: bool,
+        preview: bool,
+    ) -> Core {
+        // Preview mode must stay read-only like the save guards below: no
+        // legacy-import write and no window enumeration.
+        let prefs = if preview {
+            Preferences::load()
+        } else {
+            load_preferences(&logger)
+        };
         let ui = UiSettings::load();
         let mut core = Core {
             supervisor: Supervisor::new(prefs.recover),
@@ -104,7 +115,7 @@ impl Core {
             selected_window: None,
             hotkeys_ok: false,
             start_requested,
-            preview: false,
+            preview,
             screenshot: None,
             exiting: false,
             requests: Vec::new(),
@@ -112,7 +123,9 @@ impl Core {
             events,
             controls_hwnd: 0,
         };
-        core.refresh_windows();
+        if !preview {
+            core.refresh_windows();
+        }
         core
     }
 

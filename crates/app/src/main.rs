@@ -127,9 +127,9 @@ fn run_gui(
     screenshot: Option<core::ScreenshotRequest>,
 ) -> i32 {
     if let Some(request) = screenshot {
-        // Isolated preview: no single-instance guard, no events, no worker, no saved preferences.
-        let mut core = core::Core::new(logger, None, false);
-        core.preview = true;
+        // Isolated preview: no single-instance guard, no events, no worker, no
+        // preference import and no window enumeration (Core::new preview mode).
+        let mut core = core::Core::new(logger, None, false, true);
         core.ui.dark_mode = request.dark;
         core.screenshot = Some(request);
         return match ui::run(Arc::new(Mutex::new(core))) {
@@ -152,7 +152,12 @@ fn run_gui(
             None
         }
     };
-    let core = Arc::new(Mutex::new(core::Core::new(logger, events, start_requested)));
+    let core = Arc::new(Mutex::new(core::Core::new(
+        logger,
+        events,
+        start_requested,
+        false,
+    )));
     match ui::run(core) {
         Ok(()) => 0,
         Err(e) => {
