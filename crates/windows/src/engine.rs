@@ -90,6 +90,10 @@ impl EngineLibrary {
     /// Use the engine working folder for its data and a restricted DLL search
     /// policy for its executable dependencies, then resolve Start/Stop.
     pub fn load() -> Result<EngineLibrary, String> {
+        // Self-verify the compatibility pin so no caller can skip it. The
+        // worker runs validate() first for the friendly error path; the extra
+        // hash is a one-time startup cost that closes the check-then-load gap.
+        verify_engine_file(&paths::engine_dll()).map_err(|e| e.to_string())?;
         configure_dll_search()?;
         let engine = paths::engine_dir();
         std::env::set_current_dir(&engine).map_err(|e| format!("Engine folder: {e}"))?;
