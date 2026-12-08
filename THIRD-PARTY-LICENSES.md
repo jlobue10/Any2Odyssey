@@ -121,7 +121,7 @@ cargo tree -p any2odyssey --target x86_64-pc-windows-msvc -e normal --prefix non
 | `serde` | 1.0.229 | MIT OR Apache-2.0 |
 | `serde_core` | 1.0.229 | MIT OR Apache-2.0 |
 | `serde_derive` | 1.0.229 | MIT OR Apache-2.0 |
-| `serde_json` | 1.0.154 | MIT OR Apache-2.0 |
+| `serde_json` | 1.0.157 | MIT OR Apache-2.0 |
 | `sha2` | 0.10.9 | MIT OR Apache-2.0 |
 | `simd-adler32` | 0.3.10 | MIT |
 | `smallvec` | 1.16.5 | MIT OR Apache-2.0 |
@@ -306,7 +306,7 @@ The notices are the copyright lines of the license and copyright files in each c
 | `serde` 1.0.229 | MIT | no notice in the package; authors per its manifest: Erick Tryzelaar, David Tolnay |
 | `serde_core` 1.0.229 | MIT | no notice in the package; authors per its manifest: Erick Tryzelaar, David Tolnay |
 | `serde_derive` 1.0.229 | MIT | no notice in the package; authors per its manifest: Erick Tryzelaar, David Tolnay |
-| `serde_json` 1.0.154 | MIT | no notice and no authors field in the package |
+| `serde_json` 1.0.157 | MIT | no notice and no authors field in the package |
 | `sha2` 0.10.9 | MIT | `Copyright (c) 2006-2009 Graydon Hoare`; `Copyright (c) 2009-2013 Mozilla Foundation`; `Copyright (c) 2016 Artyom Pavlov` |
 | `simd-adler32` 0.3.10 | MIT | `Copyright (c) [2021] [Marvin Countryman]` |
 | `smallvec` 1.16.5 | MIT | `Copyright (c) 2018 The Servo Project Developers` |

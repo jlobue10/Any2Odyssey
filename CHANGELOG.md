@@ -20,6 +20,7 @@ A repair for Wine 11.23, which stopped the Linux Odyssey 3D output altogether, a
 
 - **Linux, fine edges: the flat parts of a row are passed sixteen pixels at a time** (#217): between a fifth and a half of the cost, with no picture changed by a bit; and tests for six of the method's rules that had none.
 - Dependencies: `pin-project-lite` 0.2.19 (0.2.17 was yanked) (#216).
+- Dependencies: `serde_json` 1.0.157, for two advisories published against 1.0.154 on the day of this release (RUSTSEC-2026-0649, on `RawValue` read from a map, which the program does not do, and RUSTSEC-2026-0650, a stack overflow when a `Value` is parsed from deeply nested input).
 
 ## 1.1.0 (2026-11-27)
 
