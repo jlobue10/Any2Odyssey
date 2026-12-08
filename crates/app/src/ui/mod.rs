@@ -436,8 +436,18 @@ impl App {
             let rgba: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_array()).collect();
             match image::RgbaImage::from_raw(w as u32, h as u32, rgba)
                 .ok_or("bad image".to_owned())
-                .and_then(|img| img.save(&request.path).map_err(|e| e.to_string()))
-            {
+                .and_then(|img| {
+                    // Encode first, then publish atomically: a plain img.save()
+                    // truncates the target in place, so a failure mid-write can
+                    // leave a half-written file over whatever the path pointed at.
+                    let format =
+                        image::ImageFormat::from_path(&request.path).map_err(|e| e.to_string())?;
+                    let mut bytes: Vec<u8> = Vec::new();
+                    img.write_to(&mut std::io::Cursor::new(&mut bytes), format)
+                        .map_err(|e| e.to_string())?;
+                    any2odyssey_core::fsutil::write_atomic(&request.path, &bytes)
+                        .map_err(|e| e.to_string())
+                }) {
                 Ok(()) => println!("{}", request.path.display()),
                 Err(e) => eprintln!("Could not save screenshot: {e}"),
             }
