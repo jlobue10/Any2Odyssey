@@ -229,10 +229,14 @@ impl GpuDesktopCapture {
         // normal recovery path recreates it with the new display settings.
         if self.color_checked.elapsed() >= Duration::from_secs(1) {
             self.color_checked = Instant::now();
-            if display_color::capture_color(&self.device_name) != self.color {
-                return Err(
-                    "Display color mode or SDR white level changed. Restart conversion.".into(),
-                );
+            // A failed query (transient display-config error) must not be
+            // mistaken for a change: skip this round and re-check next second.
+            if let Some(current) = display_color::capture_color_opt(&self.device_name) {
+                if current != self.color {
+                    return Err(
+                        "Display color mode or SDR white level changed. Restart conversion.".into(),
+                    );
+                }
             }
         }
         let Some(source) = self.source.as_ref() else {

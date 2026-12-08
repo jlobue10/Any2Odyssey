@@ -25,6 +25,13 @@ pub fn capture_color(monitor_device_name: &str) -> CaptureColor {
     })
 }
 
+/// Like [`capture_color`], but reports a failed query as `None` instead of a
+/// default. Callers that compare against a stored state must skip the check on
+/// `None`: a transient display-config error is not a color-mode change.
+pub fn capture_color_opt(monitor_device_name: &str) -> Option<CaptureColor> {
+    capture_color_impl(monitor_device_name)
+}
+
 fn capture_color_impl(monitor: &str) -> Option<CaptureColor> {
     let mut paths = 0u32;
     let mut modes = 0u32;
