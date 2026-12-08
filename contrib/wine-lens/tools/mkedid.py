@@ -18,6 +18,7 @@ import glob, re, subprocess, sys
 IFACE = "{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}"
 ENUM = r"HKEY_LOCAL_MACHINE\System\CurrentControlSet\Enum\DISPLAY"
 CLASSES = r"HKEY_LOCAL_MACHINE\System\CurrentControlSet\Control\DeviceClasses" + "\\" + IFACE
+HIDING_CLASS = ("System", "{4d36e97d-e325-11ce-bfc1-08002be10318}")   # see where it is used
 SLOTS = 16                        # monitor slots cleared for every model at each start, at the least
 
 def xrandr_monitors():
@@ -108,7 +109,8 @@ def main(probe, out, odyssey=None):
     before = named_before(out)
     models = {model_of(e) for _, _, e in pairs} | set(before)
     slots = max([SLOTS, len(real)] + [1 + slot for named in before.values() for slot in named])
-    lines = ["REGEDIT4", ""]
+    # (the class the entries below are filed under has a key of its own, as every class a device names must)
+    lines = ["REGEDIT4", "", r"[HKEY_LOCAL_MACHINE\System\CurrentControlSet\Control\Class" + "\\" + HIDING_CLASS[1] + "]", ""]
     for slot in range(slots):
         for model in sorted(models):
             inst = "%04d&0000" % slot
@@ -120,9 +122,14 @@ def main(probe, out, odyssey=None):
         lines += [
             f"[{ENUM}\\Default_Monitor\\{inst}\\Device Parameters]", '"BAD_EDID"=-', f'"EDID"=hex:{hexlist(edid)}', "",
             f"[{CLASSES}\\##?#DISPLAY#Default_Monitor#{inst}#{IFACE}\\#\\Control]", '"Linked"=dword:00000000', "",
-            f"[{ENUM}\\{model}\\{inst}]", '"Class"="Monitor"',
-            # lowercase on purpose: Wine's own monitor scan matches the uppercase GUID and must not pick these up
-            '"ClassGUID"="{4d36e96e-e325-11ce-bfc1-08002be10318}"', '"DeviceDesc"="Generic PnP Monitor"',
+            # Not in the monitor class, on purpose: Wine's own monitor scan must not pick these entries up, or
+            # it counts every monitor twice and hands out the primary one with a null handle, at which Leia's
+            # session gives up on the whole list. Up to Wine 11.22 the scan compared the class as written, and
+            # the monitor class in lowercase was enough to hide them. Wine 11.23 compares it without regard to
+            # case, and its SetupDi lists no interface of a device that has no class at all: so they are filed
+            # under the system class, which Leia's code never looks at (it finds them by their interface).
+            f"[{ENUM}\\{model}\\{inst}]", f'"Class"="{HIDING_CLASS[0]}"',
+            f'"ClassGUID"="{HIDING_CLASS[1]}"', '"DeviceDesc"="Generic PnP Monitor"',
             '"Driver"="{4D36E96E-E325-11CE-BFC1-08002BE10318}\\\\%04d"' % (10 + slot), f'"HardwareID"=hex(7):{hwid}', "",
             f"[{ENUM}\\{model}\\{inst}\\Device Parameters]", f'"EDID"=hex:{hexlist(edid)}', "",
             f"[{CLASSES}\\{link}]", f'"DeviceInstance"="DISPLAY\\\\{model}\\\\{inst}"', "",
