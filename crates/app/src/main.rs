@@ -66,7 +66,13 @@ fn self_test(logger: &Logger) -> i32 {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // args_os + lossy conversion: std::env::args() panics when any command-line
+    // argument is not valid Unicode (reachable on Windows), and a diagnostic
+    // launcher should never crash on that. Every valid-Unicode input is unchanged.
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
     let _ = std::fs::create_dir_all(paths::data_dir());
     let logger = Logger::default_location();
     let code = match args.as_slice() {
