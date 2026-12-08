@@ -3,6 +3,7 @@
 //! menu and hotkey events every 250 ms, so everything keeps working while the
 //! controls window is hidden in the tray.
 
+use std::io::Read;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -434,7 +435,13 @@ impl Core {
 }
 
 fn read_status(worker_pid: u32) -> Option<String> {
-    let text = std::fs::read_to_string(paths::worker_status_file()).ok()?;
+    // The status file lives in a user-writable directory and can be replaced at
+    // any moment, so bound the read: a corrupted or hostile payload must not be
+    // slurped into memory. WorkerStatus is tiny; 64 KiB is ample headroom.
+    const MAX_STATUS_BYTES: u64 = 64 * 1024;
+    let file = std::fs::File::open(paths::worker_status_file()).ok()?;
+    let mut text = String::new();
+    file.take(MAX_STATUS_BYTES).read_to_string(&mut text).ok()?;
     let status: WorkerStatus = serde_json::from_str(&text).ok()?;
     (status.pid == worker_pid).then_some(status.state)
 }
