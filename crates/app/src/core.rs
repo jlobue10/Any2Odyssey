@@ -989,17 +989,28 @@ pub fn spawn_window_seed(core: Arc<Mutex<Core>>, ctx: egui::Context) {
             // processes, and the GUI takes the lock every frame, so a hung application must not
             // be able to hold the list — and with it the frames — up. Only the short read of
             // the worker's pid and the store of the result take it.
-            let pid = core
-                .lock()
-                .map(|core| core.worker.as_ref().map(Worker::pid))
-                .ok()
-                .flatten();
-            let windows: Vec<WindowChoice> = platform::list_windows(pid)
-                .into_iter()
-                .map(|(handle, title)| WindowChoice { handle, title })
-                .collect();
-            if let Ok(mut core) = core.lock() {
-                core.seed_windows(windows);
+            //
+            // The list leaves the worker's own windows out by its pid. A worker that started
+            // while the desktop was being enumerated (a start asked for at launch) was not known
+            // then, so its windows may be in the list: enumerate once more with its pid rather
+            // than offer them as sources. Past that, the list is left to Refresh.
+            let worker_pid = |core: &Arc<Mutex<Core>>| {
+                core.lock()
+                    .map(|core| core.worker.as_ref().map(Worker::pid))
+                    .ok()
+                    .flatten()
+            };
+            for _ in 0..3 {
+                let pid = worker_pid(&core);
+                let windows: Vec<WindowChoice> = platform::list_windows(pid)
+                    .into_iter()
+                    .map(|(handle, title)| WindowChoice { handle, title })
+                    .collect();
+                let Ok(mut core) = core.lock() else { break };
+                if core.worker.as_ref().map(Worker::pid) == pid {
+                    core.seed_windows(windows);
+                    break;
+                }
             }
             ctx.request_repaint();
         })
