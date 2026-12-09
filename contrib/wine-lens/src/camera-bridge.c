@@ -374,12 +374,22 @@ int main(int argc, char **argv)
     char secret[128] = "";
     int listener, one = 1, usable_secret = 0;
     FILE *f;
+    const char *secret_file;
 
-    if (argc != 4) {
-        fprintf(stderr, "usage: %s <vendor:product | /dev/videoN> <port> <secret file>\n", argv[0]);
+    /* The secret's file is named by ANY2ODYSSEY_CAMERA_SECRET when the caller has it: /proc/<pid>/cmdline
+     * is world-readable while /proc/<pid>/environ belongs to the process owner alone. The third argument
+     * is still taken for callers that have not moved, the environment winning over it. */
+    if (argc != 3 && argc != 4) {
+        fprintf(stderr, "usage: %s <vendor:product | /dev/videoN> <port> [secret file]\n", argv[0]);
         return 2;
     }
-    if ((f = fopen(argv[3], "r"))) {
+    secret_file = getenv("ANY2ODYSSEY_CAMERA_SECRET");
+    if ((!secret_file || !*secret_file) && argc == 4) secret_file = argv[3];
+    if (!secret_file || !*secret_file) {
+        fprintf(stderr, "%s: no secret file: name it with ANY2ODYSSEY_CAMERA_SECRET or pass it as the third argument\n", argv[0]);
+        return 1;
+    }
+    if ((f = fopen(secret_file, "r"))) {
         if (fgets(secret, sizeof secret, f)) {
             secret[strcspn(secret, "\r\n")] = 0;
             usable_secret = strlen(secret) >= 16;
@@ -387,7 +397,7 @@ int main(int argc, char **argv)
         fclose(f);
     }
     if (!usable_secret) {
-        fprintf(stderr, "%s: no usable secret in %s\n", argv[0], argv[3]);
+        fprintf(stderr, "%s: no usable secret in %s\n", argv[0], secret_file);
         return 1;
     }
 

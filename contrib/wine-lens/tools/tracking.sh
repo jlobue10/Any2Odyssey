@@ -55,7 +55,9 @@ start)
     [ "$(cat "$CAM/power/control" 2>/dev/null)" = on ] ||
         { echo "error: USB power saving is on for the webcam; install 70-any2odyssey-lens.rules and power-cycle the monitor"; exit 1; }
     if ! bridge_running; then
-        setsid "$BRIDGE" "$CAMERA" "$(cat "$T/camera.port")" "$T/camera.secret" </dev/null >/dev/null 2>&1 &
+        # The secret's name travels in the environment, not on the command line: /proc/<pid>/cmdline is
+        # world-readable, /proc/<pid>/environ belongs to this user alone.
+        ANY2ODYSSEY_CAMERA_SECRET="$T/camera.secret" setsid "$BRIDGE" "$CAMERA" "$(cat "$T/camera.port")" </dev/null >/dev/null 2>&1 &
         echo $! >"$PIDFILE"
         # It leaves at once when it cannot have its port (something else has it): say so instead of
         # letting the tracker talk to whatever that is.
