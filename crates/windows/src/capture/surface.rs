@@ -10,8 +10,9 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    IDXGIDevice, IDXGIFactory2, IDXGISwapChain1, DXGI_MWA_NO_ALT_ENTER, DXGI_MWA_NO_PRINT_SCREEN,
-    DXGI_MWA_NO_WINDOW_CHANGES, DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
+    IDXGIDevice, IDXGIFactory2, IDXGIFactory5, IDXGISwapChain1, DXGI_FEATURE_PRESENT_ALLOW_TEARING,
+    DXGI_MWA_NO_ALT_ENTER, DXGI_MWA_NO_PRINT_SCREEN, DXGI_MWA_NO_WINDOW_CHANGES, DXGI_PRESENT,
+    DXGI_PRESENT_ALLOW_TEARING, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
     DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
 
@@ -22,6 +23,9 @@ pub struct GpuSurface {
     swap_chain: IDXGISwapChain1,
     buffer: ID3D11Texture2D,
     target: ID3D11RenderTargetView,
+    /// DXGI_FEATURE_PRESENT_ALLOW_TEARING reported support at creation time;
+    /// a sync-0 present passes DXGI_PRESENT_ALLOW_TEARING only when this is set.
+    allow_tearing: bool,
 }
 
 impl GpuSurface {
@@ -34,6 +38,24 @@ impl GpuSurface {
         let dxgi: IDXGIDevice = device.cast()?;
         let adapter = unsafe { dxgi.GetAdapter()? };
         let factory: IDXGIFactory2 = unsafe { adapter.GetParent()? };
+        // A sync-0 flip present may only tear where the display reports support;
+        // query once so present() can pass the flag (Microsoft's guidance for
+        // low-latency sync-0 apps). An older factory or a failed query leaves it
+        // off — exactly the behaviour before this query existed.
+        let allow_tearing = match factory.cast::<IDXGIFactory5>() {
+            Ok(factory5) => {
+                let mut supported = 0i32;
+                let result = unsafe {
+                    factory5.CheckFeatureSupport(
+                        DXGI_FEATURE_PRESENT_ALLOW_TEARING,
+                        &mut supported as *mut i32 as *mut std::ffi::c_void,
+                        std::mem::size_of::<i32>() as u32,
+                    )
+                };
+                result.is_ok() && supported != 0
+            }
+            Err(_) => false,
+        };
         let desc = DXGI_SWAP_CHAIN_DESC1 {
             Width: width,
             Height: height,
@@ -66,13 +88,24 @@ impl GpuSurface {
             swap_chain,
             buffer,
             target: target.expect("created"),
+            allow_tearing,
+        })
+    }
+
+    /// SyncInterval 0 with the tearing flag only where the display reports
+    /// support — see `GpuSurface::allow_tearing`.
+    fn present_flags(&self) -> DXGI_PRESENT {
+        DXGI_PRESENT(if self.allow_tearing {
+            DXGI_PRESENT_ALLOW_TEARING.0
+        } else {
+            0
         })
     }
 
     /// Copy `image` (same size and format as the back buffer) and present.
     pub fn present(&self, image: &ID3D11Texture2D) -> windows::core::Result<()> {
         unsafe { self.context.CopyResource(&self.buffer, image) };
-        unsafe { self.swap_chain.Present(0, DXGI_PRESENT(0)) }.ok()
+        unsafe { self.swap_chain.Present(0, self.present_flags()) }.ok()
     }
 
     /// Fill with a solid colour and present (diagnostics).
@@ -84,6 +117,6 @@ impl GpuSurface {
             1.0,
         ];
         unsafe { self.context.ClearRenderTargetView(&self.target, &color) };
-        unsafe { self.swap_chain.Present(0, DXGI_PRESENT(0)) }.ok()
+        unsafe { self.swap_chain.Present(0, self.present_flags()) }.ok()
     }
 }
