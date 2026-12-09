@@ -245,10 +245,12 @@ impl ControlsState {
                 row(ui, "Source window", |ui, name| {
                     let enabled = state.mode != CaptureMode::Desktop;
                     ui.add_enabled_ui(enabled, |ui| {
+                        // Borrow the choice instead of cloning its title;
+                        // the borrow ends before Refresh can take `core`
+                        // mutably below.
                         let selected = state
                             .source
-                            .and_then(|h| core.windows.iter().find(|w| w.handle == h))
-                            .map(|w| w.title.clone());
+                            .and_then(|h| core.windows.iter().find(|w| w.handle == h));
                         // The box gets a fixed share of the row and elides a
                         // long title. Left to itself it grows with the text
                         // (a row never wraps), which slid Refresh under the
@@ -265,7 +267,9 @@ impl ControlsState {
                                         .width(combo_width)
                                         .truncate()
                                         .selected_text(
-                                            selected.as_deref().unwrap_or("Choose a window"),
+                                            selected
+                                                .map(|w| w.title.as_str())
+                                                .unwrap_or("Choose a window"),
                                         )
                                         .show_ui(ui, |ui| {
                                             // The list is bounded too; the
@@ -273,8 +277,7 @@ impl ControlsState {
                                             ui.set_max_width(popup_width);
                                             ui.style_mut().wrap_mode =
                                                 Some(egui::TextWrapMode::Truncate);
-                                            let windows = core.windows.clone();
-                                            for w in windows {
+                                            for w in &core.windows {
                                                 ui.selectable_value(
                                                     &mut state.source,
                                                     Some(w.handle),
@@ -287,8 +290,8 @@ impl ControlsState {
                                 },
                             )
                             .inner;
-                        if let Some(title) = selected {
-                            combo.on_hover_text(title);
+                        if let Some(w) = selected {
+                            combo.on_hover_text(&w.title);
                         }
                         if gold_button(ui, "Refresh", false, p).clicked() {
                             core.refresh_windows();
