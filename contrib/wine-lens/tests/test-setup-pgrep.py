@@ -339,6 +339,19 @@ class SetupRunTests(unittest.TestCase):
         self.assertFalse((self.lens / "build/camera.reg").exists())
         return done
 
+    def test_camera_port_is_decimal_in_both_configurations(self):
+        self.environment["ANY2ODYSSEY_CAMERA_PORT"] = "047016"
+        done = self.run_setup()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual((self.lens / "camera.port").read_text(), "47016\n")
+        self.assertIn('"Port"=dword:%08x\n' % 47016, (self.root / "registry/camera").read_text())
+
+    def test_camera_port_must_be_a_connectable_port(self):
+        for port in ("0", "000", "65536"):
+            with self.subTest(port=port):
+                self.environment["ANY2ODYSSEY_CAMERA_PORT"] = port
+                self.refused("1-65535")
+
     def test_a_set_up_that_goes_through_says_done(self):
         done = self.run_setup()
         self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
