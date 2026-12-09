@@ -224,6 +224,15 @@ pub fn run(event_name: &str, parent_pid: u32, source_hwnd: isize, prefs: Prefere
         Arc::new(move |m: &str| l.log(m))
     };
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    // A non-zero source is the window the controls selected for Window/Active
+    // capture; 0 legitimately means "the whole desktop". Validate the non-zero
+    // case here so a stale or forged handle fails with a clear message instead
+    // of surfacing deep inside the mirror path.
+    if source_hwnd != 0 && !win::is_window(HWND(source_hwnd as *mut _)) {
+        log("Renderer error: the source window is not valid.");
+        report("Renderer error: the source window is not valid.");
+        return exit_code::PREREQUISITES_FAILED;
+    }
     // Set once `run_inner` has returned on any path: only then have the loop,
     // the engine's Stop and the surface teardown all completed. The watchdog
     // stands down so the final log and status lines below are written and
