@@ -390,12 +390,21 @@ fn main() {
     }
     let code = match args.as_slice() {
         [flag, event, parent, source, snapshot] if flag == "--worker" => {
-            let parent: u32 = parent.parse().unwrap_or(0);
-            let source: isize = source.parse().unwrap_or(0);
-            match worker_preferences(snapshot) {
-                Ok(preferences) => platform::run_worker(event, parent, source, preferences),
-                Err(error) => {
-                    logger.log(&format!("Invalid worker preferences: {error}"));
+            // Same fail-closed rule --inspect follows below: an unparseable pid
+            // or handle is a usage error, never PID 0 / a NULL window.
+            match (parent.parse::<u32>(), source.parse::<isize>()) {
+                (Ok(parent), Ok(source)) => match worker_preferences(snapshot) {
+                    Ok(preferences) => platform::run_worker(event, parent, source, preferences),
+                    Err(error) => {
+                        logger.log(&format!("Invalid worker preferences: {error}"));
+                        any2odyssey_core::status::exit_code::RENDERER_ERROR
+                    }
+                },
+                // A pid or handle that does not parse is a usage error, not
+                // PID 0 / a NULL window.
+                _ => {
+                    logger
+                        .log("Worker arguments: the parent pid and source handle must be numbers.");
                     any2odyssey_core::status::exit_code::RENDERER_ERROR
                 }
             }
