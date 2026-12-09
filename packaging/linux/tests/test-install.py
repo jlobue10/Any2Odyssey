@@ -277,15 +277,25 @@ class InstallerTests(unittest.TestCase):
         self.assertIsNone(self.setup_ran_with())
 
     def test_thunderbolt_enclosure_is_not_used_unasked(self):
-        # A Thunderbolt enclosure tunnels PCIe: its drive says removable=0 and carries no USB or SD
-        # marker, yet it is not a drive of this machine. --yes must not take it unasked.
-        drive = self.windows_drive("media/tb", self.block_device(
-            "a2otb", "pci0000:00/0000:00:06.0/thunderbolt0/0000:04:00.0"))
+        # A Thunderbolt enclosure tunnels PCIe: its drive says removable=0, carries no USB or SD marker
+        # and sits in the ordinary PCI tree. The kernel says "removable" on the PCI device behind the
+        # external-facing port. --yes must not take such a drive unasked.
+        bus = "pci0000:00/0000:00:07.0/0000:03:00.0/0000:04:00.0/nvme/nvme1"
+        drive = self.windows_drive("media/tb", self.block_device("a2otb", bus))
+        (self.system / "sys/devices/pci0000:00/0000:00:07.0/0000:03:00.0/removable").write_text("removable\n")
         result = self.prepare_odyssey("--yes")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("could not tell that it is on a drive inside this machine", result.stdout)
         self.assertIn(f"--windows-root '{drive}'", result.stdout)
         self.assertIsNone(self.setup_ran_with())
+
+    def test_a_pci_device_the_kernel_calls_fixed_is_a_drive_of_this_machine(self):
+        bus = "pci0000:00/0000:00:01.0/0000:01:00.0/nvme/nvme0"
+        drive = self.windows_drive("mnt/windows", self.block_device("a2onvme", bus))
+        (self.system / "sys/devices/pci0000:00/0000:00:01.0/0000:01:00.0/removable").write_text("fixed\n")
+        result = self.prepare_odyssey("--yes")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.setup_ran_with(), [str(drive)], result.stdout + result.stderr)
 
     def test_windows_on_soldered_emmc_is_a_drive_of_this_machine(self):
         drive = self.windows_drive("mnt/windows", self.block_device("a2oemmc", "platform/sdhci/mmc0", card="MMC"))

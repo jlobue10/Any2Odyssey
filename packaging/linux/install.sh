@@ -662,12 +662,18 @@ block_kind() { # <kernel name>
         # A memory card in a built-in reader says 0 there; the card's type tells it from soldered eMMC.
         [ "$(cat "$node/device/type" 2>/dev/null)" != SD ] || { echo removable; return 0; }
         case ${node#"$TEST_ROOT"} in */usb[0-9]*) echo removable; return 0 ;; esac
-        # A Thunderbolt (or USB4, which Linux tunnels through the same subsystem) enclosure tunnels
-        # PCIe: its drive says removable=0 and carries no USB or SD marker, yet it hangs under the TB
-        # domain in sysfs. It is not a drive inside this machine, and "unknown" keeps --yes from
-        # taking it unasked. A hotplug bay on the machine's own PCIe root cannot be told from a
-        # soldered drive; those stay fixed.
-        case ${node#"$TEST_ROOT"} in */thunderbolt*) echo unknown; return 0 ;; esac
+        # A Thunderbolt or USB4 enclosure tunnels PCIe: its drive says removable=0 and carries no USB or
+        # SD marker, and it sits in the ordinary PCI tree, not under the thunderbolt bus. What tells it
+        # apart is the kernel's own word on a device above it: a PCI device behind a port the firmware
+        # marks as external-facing has a "removable" attribute that reads "removable" (the disk's own
+        # attribute reads 0 or 1, never that word). It is not a drive inside this machine, and
+        # "unknown" keeps --yes from taking it unasked. A kernel or firmware that does not say leaves
+        # the drive fixed, as does a hotplug bay on the machine's own PCIe root.
+        above=${node%/*}
+        while [ "${above#"$TEST_ROOT"/sys/devices/}" != "$above" ]; do
+            [ "$(cat "$above/removable" 2>/dev/null)" != removable ] || { echo unknown; return 0; }
+            above=${above%/*}
+        done
     done
     echo fixed
 }
