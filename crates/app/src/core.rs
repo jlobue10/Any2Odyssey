@@ -199,6 +199,7 @@ pub struct Core {
     pub update: UpdateState,
     update_task: Option<mpsc::Receiver<Result<Comparison, String>>>,
     pub windows: Vec<WindowChoice>,
+    windows_refreshed: bool,
     pub selected_window: Option<isize>,
     pub hotkeys_ok: bool,
     pub start_requested: bool,
@@ -292,6 +293,7 @@ impl Core {
             update: UpdateState::Unchecked,
             update_task: None,
             windows: Vec::new(),
+            windows_refreshed: false,
             selected_window: None,
             hotkeys_ok: false,
             start_requested,
@@ -377,7 +379,14 @@ impl Core {
         self.set_windows(windows);
     }
 
+    fn seed_windows(&mut self, windows: Vec<WindowChoice>) {
+        if !self.windows_refreshed {
+            self.set_windows(windows);
+        }
+    }
+
     fn set_windows(&mut self, windows: Vec<WindowChoice>) {
+        self.windows_refreshed = true;
         self.windows = windows;
         // A refreshed list is not consent to capture its first entry. Require
         // a choice at launch, and clear a choice whose window has disappeared.
@@ -990,7 +999,7 @@ pub fn spawn_window_seed(core: Arc<Mutex<Core>>, ctx: egui::Context) {
                 .map(|(handle, title)| WindowChoice { handle, title })
                 .collect();
             if let Ok(mut core) = core.lock() {
-                core.set_windows(windows);
+                core.seed_windows(windows);
             }
             ctx.request_repaint();
         })
@@ -1579,6 +1588,7 @@ mod tests {
             update: UpdateState::Unchecked,
             update_task: None,
             windows: Vec::new(),
+            windows_refreshed: false,
             selected_window: None,
             hotkeys_ok: false,
             start_requested: false,
@@ -1858,6 +1868,10 @@ mod tests {
         core.selected_window = Some(20);
         core.set_windows(choices(&[30, 20, 10]));
         assert_eq!(core.selected_window, Some(20), "retain a valid choice");
+        // The startup scan completes after Refresh and lacks the newly selected window.
+        core.seed_windows(choices(&[10]));
+        assert_eq!(core.windows.len(), 3);
+        assert_eq!(core.selected_window, Some(20));
         core.set_windows(choices(&[30, 10]));
         assert_eq!(core.selected_window, None, "do not substitute another app");
         core.set_windows(choices(&[20, 30, 10]));
