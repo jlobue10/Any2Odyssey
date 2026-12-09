@@ -276,6 +276,17 @@ class InstallerTests(unittest.TestCase):
         self.assertIn("--windows-root", result.stdout)
         self.assertIsNone(self.setup_ran_with())
 
+    def test_thunderbolt_enclosure_is_not_used_unasked(self):
+        # A Thunderbolt enclosure tunnels PCIe: its drive says removable=0 and carries no USB or SD
+        # marker, yet it is not a drive of this machine. --yes must not take it unasked.
+        drive = self.windows_drive("media/tb", self.block_device(
+            "a2otb", "pci0000:00/0000:00:06.0/thunderbolt0/0000:04:00.0"))
+        result = self.prepare_odyssey("--yes")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("could not tell that it is on a drive inside this machine", result.stdout)
+        self.assertIn(f"--windows-root '{drive}'", result.stdout)
+        self.assertIsNone(self.setup_ran_with())
+
     def test_windows_on_soldered_emmc_is_a_drive_of_this_machine(self):
         drive = self.windows_drive("mnt/windows", self.block_device("a2oemmc", "platform/sdhci/mmc0", card="MMC"))
         result = self.prepare_odyssey("--yes")
