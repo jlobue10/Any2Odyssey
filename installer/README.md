@@ -33,6 +33,19 @@ PowerShell installer family, ported from Any2Odd 0.7.3's installer (GPL-3.0-only
 - **It is not code-signed.** Windows SmartScreen may stop a freshly downloaded copy ("Windows protected your PC"; **More info**, then **Run anyway**), and a PC whose policy allows only signed programs cannot run it. The ZIP is the alternative there, subject to the limits below; verify either download against its `.sha256` and with `gh attestation verify`.
 - **A temporary folder behind a junction.** Inno Setup 6.7 and newer switches on Windows' RedirectionGuard for its own process, which refuses to follow a junction or symbolic link that was made without administrator rights. When `%TEMP%` is, or lies below, such a link (a Temp or AppData folder moved to another drive that way), Setup stops at once with "Setup was unable to create the directory ... Error 448: The path cannot be traversed because it contains an untrusted mount point" and exit code 1. Start the setup program with `/NOREDIRECTIONGUARD`, or use the ZIP. The setup program itself may lie behind such a link; only its temporary folder may not.
 
+## Code signing
+
+Nothing in a release is Authenticode-signed: not the setup program, not `Any2Odyssey.exe`, not the worker. What a release has instead is integrity evidence and one pinned check: a SHA-256 file beside every download, a Sigstore build-provenance attestation signed at build time and verifiable with `gh attestation verify`, and, at install time, a SHA-256 check of the one third-party binary the installation copies — Samsung's `ConversionWrapper.dll` — against a hash the script pins itself, so a substituted engine is refused even though it carries no signature of its own.
+
+Signing would change two things: SmartScreen would treat a freshly downloaded copy as coming from an established certificate rather than showing "Windows protected your PC" first, and a PC whose policy allows only signed programs could run the release at all. Getting there needs, in this order:
+
+1. **A certificate** — an OV or EV Authenticode certificate, or a signing service (Azure Trusted Signing, SignPath, …). That is a purchase and an identity decision for the maintainer; no repository change can stand in for it.
+2. **A signing stage inside the release flow, before hashing.** Signing rewrites the bytes, so a signed file's digest is not the digest of what was built: the `.sha256` files and the provenance attestation must be computed *after* signing, or the published hashes will not match the published binaries. The flow today is build → hash → attest → publish; signing goes between build and hash, not after publish.
+3. **A gated workflow.** Signing must never run unattended on every tag or push: a `workflow_dispatch`-only job, gated on the signing secrets being present, with the secrets scoped to that job alone — a fork, or a run without the credentials, cannot even attempt to sign.
+4. **The elevated step's trust question, answered together with it.** Before copying anything, the installer runs `build\Any2Odyssey.exe --quit` from the user's own folder (asking an older instance to leave); that executable's hash is recorded at install time but never compared against anything. Once releases are signed, the elevated step can refuse an unsigned or wrongly-signed binary there, which is worth more than the signature alone — and is the natural companion to it.
+
+Until then the published guidance stands: verify a download against its `.sha256` and its attestation, and prefer the ZIP where policy or SmartScreen is in the way.
+
 ## Accounts
 
 The application folder, shortcuts, settings and Installed-apps entry are per user; only the worker and its uninstall helper are per PC. A full installation therefore has to be approved by the same account that started it, and that account has to be an administrator:
