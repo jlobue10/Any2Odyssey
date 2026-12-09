@@ -118,9 +118,9 @@ cargo tree -p any2odyssey --target x86_64-pc-windows-msvc -e normal --prefix non
 | `raw-window-handle` | 0.6.2 | MIT OR Apache-2.0 OR Zlib |
 | `same-file` | 1.0.6 | Unlicense/MIT |
 | `scopeguard` | 1.2.0 | MIT OR Apache-2.0 |
-| `serde` | 1.0.229 | MIT OR Apache-2.0 |
-| `serde_core` | 1.0.229 | MIT OR Apache-2.0 |
-| `serde_derive` | 1.0.229 | MIT OR Apache-2.0 |
+| `serde` | 1.0.230 | MIT OR Apache-2.0 |
+| `serde_core` | 1.0.230 | MIT OR Apache-2.0 |
+| `serde_derive` | 1.0.230 | MIT OR Apache-2.0 |
 | `serde_json` | 1.0.157 | MIT OR Apache-2.0 |
 | `sha2` | 0.10.9 | MIT OR Apache-2.0 |
 | `simd-adler32` | 0.3.10 | MIT |
@@ -303,9 +303,9 @@ The notices are the copyright lines of the license and copyright files in each c
 | `raw-window-handle` 0.6.2 | MIT | `Copyright (c) 2019 Osspial`; `Copyright (c) 2020 Osspial` |
 | `same-file` 1.0.6 | MIT | `Copyright (c) 2017 Andrew Gallant` |
 | `scopeguard` 1.2.0 | MIT | `Copyright (c) 2016-2019 Ulrik Sverdrup "bluss" and scopeguard developers` |
-| `serde` 1.0.229 | MIT | no notice in the package; authors per its manifest: Erick Tryzelaar, David Tolnay |
-| `serde_core` 1.0.229 | MIT | no notice in the package; authors per its manifest: Erick Tryzelaar, David Tolnay |
-| `serde_derive` 1.0.229 | MIT | no notice in the package; authors per its manifest: Erick Tryzelaar, David Tolnay |
+| `serde` 1.0.230 | MIT | no notice in the package; authors per its manifest: Erick Tryzelaar, David Tolnay |
+| `serde_core` 1.0.230 | MIT | no notice in the package; authors per its manifest: Erick Tryzelaar, David Tolnay |
+| `serde_derive` 1.0.230 | MIT | no notice in the package; authors per its manifest: Erick Tryzelaar, David Tolnay |
 | `serde_json` 1.0.157 | MIT | no notice and no authors field in the package |
 | `sha2` 0.10.9 | MIT | `Copyright (c) 2006-2009 Graydon Hoare`; `Copyright (c) 2009-2013 Mozilla Foundation`; `Copyright (c) 2016 Artyom Pavlov` |
 | `simd-adler32` 0.3.10 | MIT | `Copyright (c) [2021] [Marvin Countryman]` |
