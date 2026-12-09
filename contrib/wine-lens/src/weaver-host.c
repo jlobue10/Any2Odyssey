@@ -31,6 +31,7 @@
  *         24   uint32   the place (0 to 2) the newest picture is in
  */
 #include <windows.h>
+#include "image-header.h"
 #include <shellapi.h>
 #include <GL/gl.h>
 #include <stdbool.h>
@@ -187,15 +188,15 @@ static BOOL WINAPI enum_real_monitors(HDC dc, const RECT *clip, MONITORENUMPROC 
 static void patch_import(HMODULE module, const char *dll, void *from, void *to)
 {
     BYTE *base = (BYTE *)module;
-    IMAGE_NT_HEADERS *nt;
+    const IMAGE_NT_HEADERS *nt;
     IMAGE_DATA_DIRECTORY dir;
     IMAGE_IMPORT_DESCRIPTOR *d;
     BYTE *end;
     DWORD size, i;
 
     if (!base) return;
-    nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
-    if (nt->Signature != IMAGE_NT_SIGNATURE) return;
+    nt = checked_image_header(base);
+    if (!nt) return;
     size = nt->OptionalHeader.SizeOfImage;
     if (!size) return;
     end = base + size;
@@ -214,7 +215,7 @@ static void patch_import(HMODULE module, const char *dll, void *from, void *to)
         for (slot = (void **)(base + d->FirstThunk); (BYTE *)(slot + 1) <= end && *slot; slot++) {
             DWORD old;
             if (*slot != from) continue;
-            VirtualProtect(slot, sizeof *slot, PAGE_READWRITE, &old);
+            if (!VirtualProtect(slot, sizeof *slot, PAGE_READWRITE, &old)) return;
             *slot = to;
             VirtualProtect(slot, sizeof *slot, old, &old);
         }

@@ -22,6 +22,7 @@
 #ifndef A2O_CONNRESET_TEST
 #include <winsock2.h>
 #include <windows.h>
+#include "image-header.h"
 #endif
 #include <string.h>
 
@@ -117,15 +118,15 @@ static int WINAPI closesocket_forgetting(SOCKET s)
 static void route_import(HMODULE program, void *from, void *to)
 {
     BYTE *base = (BYTE *)program;
-    IMAGE_NT_HEADERS *nt;
+    const IMAGE_NT_HEADERS *nt;
     IMAGE_DATA_DIRECTORY dir;
     IMAGE_IMPORT_DESCRIPTOR *d;
     BYTE *end;
     DWORD size, i;
 
     if (!base || !from || !to) return;
-    nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
-    if (nt->Signature != IMAGE_NT_SIGNATURE) return;
+    nt = checked_image_header(base);
+    if (!nt) return;
     size = nt->OptionalHeader.SizeOfImage;
     if (!size) return;
     end = base + size;
@@ -144,7 +145,7 @@ static void route_import(HMODULE program, void *from, void *to)
         for (slot = (void **)(base + d->FirstThunk); (BYTE *)(slot + 1) <= end && *slot; slot++) {
             DWORD old;
             if (*slot != from) continue;
-            VirtualProtect(slot, sizeof *slot, PAGE_READWRITE, &old);
+            if (!VirtualProtect(slot, sizeof *slot, PAGE_READWRITE, &old)) return;
             *slot = to;
             VirtualProtect(slot, sizeof *slot, old, &old);
         }
