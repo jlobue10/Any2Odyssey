@@ -730,6 +730,14 @@ static HRESULT source_create(struct source **out)
             next = next ? next + 1 : line + strlen(line);
             if (sscanf(line, "%4s %u %u %u", f->fourcc, &f->width, &f->height, &f->fps) != 4) continue;
             if (strcmp(f->fourcc, "MJPG") && strcmp(f->fourcc, "YUYV")) continue;
+            /* These numbers become UINT32 media attributes (MF_MT_DEFAULT_STRIDE is
+               width*2, MF_MT_SAMPLE_SIZE is width*height*2 with FIXED_SIZE_SAMPLES):
+               reject implausible values so a lying or corrupted bridge reply cannot
+               wrap them and advertise a size the real frames will not match. The
+               limits are far beyond any real V4L2 camera format. */
+            if (!f->width || f->width > 16384 || !f->height || f->height > 16384 ||
+                !f->fps || f->fps > 1000)
+                continue;
             s->format_count++;
         }
     }
