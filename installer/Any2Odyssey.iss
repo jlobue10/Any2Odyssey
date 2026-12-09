@@ -136,8 +136,9 @@ begin
   Result := True;
   DowngradeAllowed := HasSwitch('ALLOWDOWNGRADE');
   GetWindowsVersionEx(Version);
-  // ANY2ODYSSEY_SKIP_OS_CHECK=1 is the test switch install.ps1 has for older CI images.
-  if (Version.Build < MinimumBuild) and (GetEnv('ANY2ODYSSEY_SKIP_OS_CHECK') <> '1') then
+  // ANY2ODYSSEY_SKIP_OS_CHECK=1 is the test switch install.ps1 has for older CI images. Like there, it
+  // counts only on GitHub's runners, so a stray variable elsewhere cannot skip the gate.
+  if (Version.Build < MinimumBuild) and (not ((GetEnv('ANY2ODYSSEY_SKIP_OS_CHECK') = '1') and (GetEnv('GITHUB_ACTIONS') = 'true'))) then
   begin
     SuppressibleMsgBox('Any2Odyssey needs Windows 11 version 24H2 (build ' + IntToStr(MinimumBuild) +
       ') or newer. This PC runs build ' + IntToStr(Version.Build) + '. Nothing was installed.',

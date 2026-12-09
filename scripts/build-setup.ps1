@@ -12,8 +12,11 @@ $dist=Join-Path $repo 'dist'
 if(-not $Zip){$Zip=Join-Path $dist ('Any2Odyssey-'+$version+'-windows-x64.zip')}
 if(-not (Test-Path -LiteralPath $Zip -PathType Leaf)){throw "Package first: $Zip is missing."}
 if(-not $Iscc){
+ # Only machine-wide folders are searched. %LOCALAPPDATA%\Programs is writable by anything running as
+ # this user, so a compiler found there could have been planted unnoticed; CI exports ISCC itself (a
+ # pinned, hash-checked download) and a personal per-user install can pass -Iscc or use PATH.
  $candidates=@()
- foreach($root in @(${env:ProgramFiles(x86)},$env:ProgramFiles,$(if($env:LOCALAPPDATA){Join-Path $env:LOCALAPPDATA 'Programs'}))){
+ foreach($root in @(${env:ProgramFiles(x86)},$env:ProgramFiles)){
   if($root){$candidates+=Join-Path $root 'Inno Setup 6\ISCC.exe'}
  }
  $Iscc=$candidates | Where-Object {Test-Path -LiteralPath $_ -PathType Leaf} | Select-Object -First 1
