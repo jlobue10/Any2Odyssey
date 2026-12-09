@@ -115,6 +115,33 @@ class CameraBridgeTests(unittest.TestCase):
                 self.assertEqual(process.returncode, 1)
                 self.assertIn(b"no usable secret", error)
 
+    def secret_run(self, arguments, variable):
+        environment = {k: v for k, v in os.environ.items() if k != "ANY2ODYSSEY_CAMERA_SECRET"}
+        if variable is not None:
+            environment["ANY2ODYSSEY_CAMERA_SECRET"] = variable
+        return subprocess.run([self.binary, "/dev/null", "0", *arguments], env=environment,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=5)
+
+    def test_secret_file_is_named_by_the_environment_or_the_third_argument(self):
+        short = self.root / "short.secret"
+        short.write_text("too short\n")
+        missing = str(self.root / "missing.secret")
+        # Neither: a usage hint, not a crash.
+        done = self.secret_run([], None)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("ANY2ODYSSEY_CAMERA_SECRET", done.stderr)
+        done = self.secret_run([], "")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("ANY2ODYSSEY_CAMERA_SECRET", done.stderr)
+        # The variable alone names the file that is read.
+        done = self.secret_run([], str(short))
+        self.assertEqual(done.returncode, 1)
+        self.assertIn(f"no usable secret in {short}", done.stderr)
+        # An argument given outright wins over a variable.
+        done = self.secret_run([str(short)], missing)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn(f"no usable secret in {short}", done.stderr)
+
     def test_challenges_differ(self):
         nonce = b"0123456789abcdef" * 2
         first = self.challenge(self.client, nonce)

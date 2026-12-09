@@ -378,13 +378,13 @@ int main(int argc, char **argv)
 
     /* The secret's file is named by ANY2ODYSSEY_CAMERA_SECRET when the caller has it: /proc/<pid>/cmdline
      * is world-readable while /proc/<pid>/environ belongs to the process owner alone. The third argument
-     * is still taken for callers that have not moved, the environment winning over it. */
+     * is still taken for callers that have not moved, and what a caller names outright wins over a
+     * variable it may only have inherited. */
     if (argc != 3 && argc != 4) {
         fprintf(stderr, "usage: %s <vendor:product | /dev/videoN> <port> [secret file]\n", argv[0]);
         return 2;
     }
-    secret_file = getenv("ANY2ODYSSEY_CAMERA_SECRET");
-    if ((!secret_file || !*secret_file) && argc == 4) secret_file = argv[3];
+    secret_file = argc == 4 ? argv[3] : getenv("ANY2ODYSSEY_CAMERA_SECRET");
     if (!secret_file || !*secret_file) {
         fprintf(stderr, "%s: no secret file: name it with ANY2ODYSSEY_CAMERA_SECRET or pass it as the third argument\n", argv[0]);
         return 1;
