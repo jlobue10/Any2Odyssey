@@ -1099,12 +1099,22 @@ impl Ending {
 /// See [`Ending`]. The main thread says here that the window has closed.
 pub(crate) static ENDING: Ending = Ending::new();
 
-pub fn version_line() -> String {
-    format!(
-        "Version {}  ·  {}",
-        any2odyssey_core::VERSION,
-        any2odyssey_core::TARGET_DISPLAY
-    )
+pub fn version_line() -> &'static str {
+    // VERSION and TARGET_DISPLAY are compile-time constants, so this line
+    // never changes and the controls ask for it every frame. Caching it
+    // removes the per-frame format; the one leaked string lives for the
+    // process, the trade the font caches in the app already make.
+    static LINE: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    LINE.get_or_init(|| {
+        Box::leak(
+            format!(
+                "Version {}  ·  {}",
+                any2odyssey_core::VERSION,
+                any2odyssey_core::TARGET_DISPLAY
+            )
+            .into_boxed_str(),
+        )
+    })
 }
 
 pub fn shortcuts_line() -> &'static str {
