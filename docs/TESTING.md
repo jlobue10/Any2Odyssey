@@ -142,9 +142,18 @@ Useful evidence to collect while testing: `companion.log` (with `companion.old.l
 
 ## Pending hardware verification
 
-The changes made in 0.9.1 to 1.0.7 (audit rounds 11 to 25, the Windows setup program, and the five pull requests of 1.0.0) and what 1.1.0 and 1.1.1 add beyond what their own paragraphs say was seen are covered by the tests above and have not been run with Wine, the camera, the lens, the monitor or a real Wayland desktop. These checks are still to do, on a dual-boot PC with a G90XF; record the results in `CHANGELOG.md`.
+The changes made in 0.9.1 to 1.0.7 (audit rounds 11 to 25, the Windows setup program, and the five pull requests of 1.0.0) and what 1.1.0, 1.1.1 and 1.1.2 add beyond what their own paragraphs say was seen are covered by the tests above and have not been run with Wine, the camera, the lens, the monitor or a real Wayland desktop. These checks are still to do, on a dual-boot PC with a G90XF; record the results in `CHANGELOG.md`.
 
 Some of the Windows checks below end with a note *Seen in a window*. In audit round 22 the Windows controls were run in their own window on Windows 11 without the monitor: a build with no conversion engine, on a desktop that is never shown, with input posted to the window as messages, a display scale of 150 or 200 % given to the window by the message Windows sends for one, and pictures taken by the program itself. What a note names was seen there; what it names as not seen is still to do, and so is every item without a note.
+
+New in 1.1.2 (the corrections of an audit round, #224 to #234. Nothing of it was looked at on the monitor, under a real session of Leia's service, on Windows by eye or with a Thunderbolt drive: the tests above and the workflows' builds are what it rests on. The new check of a program's header that the lens's stand-ins make was run under Wine 11.23 on a test program and six of Wine's own libraries, and passed each):
+
+- Windows: start the controls with many windows open. The controls appear at once and the **Source window** list fills a moment later; with a program that does not answer open, the controls still appear. Refresh works as before.
+- Windows, with **Start converting at launch**: the source list does not offer a window of the conversion itself.
+- Windows, G90XF: the 3D picture is as in 1.1.1, with no tearing, on a monitor with variable refresh rate switched on as well.
+- Windows: `scripts/build-setup.ps1` with Inno Setup installed for one user only finds no compiler until `-Iscc` names it or its folder is on `PATH`.
+- Linux, a Windows drive in a Thunderbolt or USB4 enclosure as the only one with Leia's runtime: `install.sh --yes` says it could not tell that the drive is inside this machine, names `--windows-root`, and does not run the set-up. Without `--yes` it asks.
+- Linux, G90XF: the Odyssey 3D output starts and the lens switches as in 1.1.1 (the stand-ins now check a program's import table before they change it), and eye tracking starts with the webcam (the camera bridge is now told its secret's file through its environment).
 
 New in 1.1.1 (the Odyssey 3D under Wine 11.23, and the corrections of an audit round. On the monitor's own PC, CachyOS with Wine 11.23 and three monitors, on 2026-12-07: Leia's service listed the monitors, named the Odyssey and got the lens board ready, and the person at the seat then had the 3D picture again. Nothing else of 1.1.1 was looked at there one by one, and nothing of it under an older Wine):
 

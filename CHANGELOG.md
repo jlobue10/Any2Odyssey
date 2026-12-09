@@ -2,6 +2,27 @@
 
 Any2Odyssey follows [Semantic Versioning](https://semver.org/). Versions continue from Any2Odd 0.7.3, whose own changelog ships with its source archive on [itch.io](https://zhandragon.itch.io/any2odd).
 
+## 1.1.2 (2026-12-08)
+
+The corrections of an audit round over 1.1.1 (#224 to #234). Nothing here changes how the program is used. None of it was run on the monitor; see `docs/TESTING.md` for what is still to check.
+
+### Fixed
+
+- **Windows: a window that reports a longer title or class name than was asked for no longer ends the program** (#224). The count another program's window gives back was used as it came.
+- **Windows: the controls appear before the desktop's windows have been listed** (#234). Listing them asks every window for its title, and one program that does not answer held the first picture back. The list now fills a moment later, and a conversion started at launch does not get its own windows offered as sources.
+- **Windows: the conversion program refuses arguments it cannot read and a source window that is not there** (#226), where it went on with process 0 or no window.
+- **Linux, Odyssey 3D set-up: a Windows drive in a Thunderbolt or USB4 enclosure is not taken unasked** (#230). It was counted as a drive inside the machine, so `--yes` could choose it. It is told by what the kernel says of the port it hangs on; where the kernel does not say, the drive counts as before.
+- **Linux, Odyssey 3D: the stand-ins check a program's import table before they change it, and stop where memory cannot be opened for writing** (#231); **a missing Windows library fails the call instead of the program, a camera format of impossible size is left out, and `ANY2ODYSSEY_CAMERA_PORT` must be a port number** (#225).
+- **Linux, eye tracking: the camera bridge is told the file of its secret through its environment, not its command line** (#232), which every user of the PC can read. The secret itself was never there.
+
+### Changed
+
+- **Windows: where the display reports that it allows tearing, presents made without waiting for the display say so** (#227), as Microsoft asks of them. The surface is the window kept off every monitor, so no change in the picture is expected.
+- **Windows: the controls no longer copy the window list and the version line for every frame** (#228).
+- **Installer: the switch that skips the Windows version check counts only in GitHub's workflows, and `scripts/build-setup.ps1` no longer looks for Inno Setup's compiler in the user's own program folder** (#229). With Inno Setup installed for one user, pass `-Iscc` or put its folder on `PATH`.
+- `installer/README.md` says what a release has in place of a code signature and what signing would take (#233).
+- Dependencies: `serde` 1.0.230 (1.0.229 was yanked) (#235).
+
 ## 1.1.1 (2026-12-07)
 
 A repair for Wine 11.23, which stopped the Linux Odyssey 3D output altogether, and the corrections of an audit round over 1.1.0 (#210 to #217). After updating, run the Odyssey 3D set-up once more with no 3D picture showing and the Windows drive mounted (`any2odyssey-setup`, or `install.sh` from the archive): the repair is in a script that the set-up installs.
