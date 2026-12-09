@@ -330,6 +330,7 @@ impl App {
         }
         if !preview {
             core::spawn_poller(core.clone(), cc.egui_ctx.clone());
+            core::spawn_window_seed(core.clone(), cc.egui_ctx.clone());
         }
         let page = if core
             .lock()
