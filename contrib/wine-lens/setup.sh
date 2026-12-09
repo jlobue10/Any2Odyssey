@@ -44,6 +44,16 @@ PROGDATA="$WIN/ProgramData/Simulated Reality"
 [ -d "$PROGDATA" ] || die "missing $PROGDATA"
 TRACKER="$WIN/Program Files/LeiaSR/Tracker"
 PORT=${ANY2ODYSSEY_CAMERA_PORT:-47816}
+# PORT lands in a port file, a registry dword (%08x) and a quoted registry
+# string; digits-only plus a range check keep a non-numeric value from aborting
+# printf mid-setup and a quote/newline from injecting registry lines.
+case "$PORT" in
+    ''|*[!0-9]*) die "ANY2ODYSSEY_CAMERA_PORT must be a decimal number (got '$PORT')" ;;
+esac
+# printf accepts an octal prefix, while the bridge reads decimal.
+PORT=${PORT#"${PORT%%[!0]*}"}
+[ -n "$PORT" ] && [ "${#PORT}" -le 5 ] && [ "$PORT" -le 65535 ] ||
+    die "ANY2ODYSSEY_CAMERA_PORT must be 1-65535"
 TRACKING=
 if [ ! -f "$TRACKER/bin/SREyeTracker.exe" ]; then
     echo "setup: no eye tracker in $TRACKER; preparing the lens switch only"
