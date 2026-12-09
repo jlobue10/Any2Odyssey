@@ -92,6 +92,13 @@ BOOL WINAPI shim_WTSQuerySessionInformationA(HANDLE server, DWORD session, WTS_I
     A2O_WTSINFOEXA *info;
     DWORD size = 21;
 
+    if (!f) {
+        /* wtsapiw.dll or the export is missing (a damaged or renamed prefix):
+           fail the call the way the real API fails, instead of jumping through
+           a NULL pointer. Same guard cfgshim's load_real uses. */
+        SetLastError(ERROR_MOD_NOT_FOUND);
+        return FALSE;
+    }
     if ((int)class != A2O_SESSION_INFO_EX) return f(server, session, class, buffer, count);
     if (!buffer || !count || !(info = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *info))) {
         SetLastError(ERROR_INVALID_PARAMETER);
@@ -116,6 +123,11 @@ BOOL WINAPI shim_WTSQuerySessionInformationW(HANDLE server, DWORD session, WTS_I
     A2O_WTSINFOEXW *info;
     DWORD size = 21;
 
+    if (!f) {
+        /* See the A variant: never call through a NULL sym() result. */
+        SetLastError(ERROR_MOD_NOT_FOUND);
+        return FALSE;
+    }
     if ((int)class != A2O_SESSION_INFO_EX) return f(server, session, class, buffer, count);
     if (!buffer || !count || !(info = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *info))) {
         SetLastError(ERROR_INVALID_PARAMETER);
