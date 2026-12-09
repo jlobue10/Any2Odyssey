@@ -181,15 +181,37 @@ static BOOL WINAPI enum_real_monitors(HDC dc, const RECT *clip, MONITORENUMPROC 
     their_callback = callback; /* Leia's code enumerates from one thread at a time */
     return EnumDisplayMonitors(dc, clip, skip_null_monitors, param);
 }
+/* Redirect one import the module makes. The walk follows only RVAs that fit inside the image the
+ * loader mapped (SizeOfImage), and only compares a DLL name the image holds in full: a corrupt or
+ * hostile directory then skips the module instead of reading or writing outside it. */
 static void patch_import(HMODULE module, const char *dll, void *from, void *to)
 {
     BYTE *base = (BYTE *)module;
-    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
-    IMAGE_DATA_DIRECTORY dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-    if (!dir.VirtualAddress) return;
-    for (IMAGE_IMPORT_DESCRIPTOR *d = (void *)(base + dir.VirtualAddress); d->Name; d++) {
-        if (_stricmp((char *)base + d->Name, dll)) continue;
-        for (void **slot = (void **)(base + d->FirstThunk); *slot; slot++) {
+    IMAGE_NT_HEADERS *nt;
+    IMAGE_DATA_DIRECTORY dir;
+    IMAGE_IMPORT_DESCRIPTOR *d;
+    BYTE *end;
+    DWORD size, i;
+
+    if (!base) return;
+    nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return;
+    size = nt->OptionalHeader.SizeOfImage;
+    if (!size) return;
+    end = base + size;
+    dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (!dir.VirtualAddress || dir.VirtualAddress >= size) return;
+    for (d = (IMAGE_IMPORT_DESCRIPTOR *)(base + dir.VirtualAddress);
+         (BYTE *)(d + 1) <= end && d->Name; d++) {
+        char *name;
+        void **slot;
+        if (d->Name >= size) continue;
+        name = (char *)base + d->Name;
+        for (i = 0; (BYTE *)(name + i) < end && name[i]; i++) {}
+        if ((BYTE *)(name + i) >= end) continue;
+        if (_stricmp(name, dll)) continue;
+        if (!d->FirstThunk || d->FirstThunk >= size) continue;
+        for (slot = (void **)(base + d->FirstThunk); (BYTE *)(slot + 1) <= end && *slot; slot++) {
             DWORD old;
             if (*slot != from) continue;
             VirtualProtect(slot, sizeof *slot, PAGE_READWRITE, &old);
