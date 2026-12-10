@@ -559,15 +559,30 @@ jobs:
           path: dist
       - name: Verify the packages against their SHA-256
         working-directory: dist
-        run: |
-          ls -l
-          if [ "$(ls -1 ./*.zip | wc -l)" -ne 1 ] || [ "$(ls -1 ./*-setup.exe | wc -l)" -ne 1 ] ||
-             [ "$(ls -1 ./*.exe | wc -l)" -ne 1 ] || [ "$(ls -1 ./*.tar.gz | wc -l)" -ne 1 ] ||
-             [ "$(ls -1 ./*.pkg.tar.zst | wc -l)" -ne 1 ] || [ "$(ls -1 ./*.sha256 | wc -l)" -ne 4 ]; then
+        run: &verify_release_checksums |
+          shopt -s nullglob
+          zip=(*.zip)
+          setup=(*-setup.exe)
+          executables=(*.exe)
+          archive=(*.tar.gz)
+          arch=(*.pkg.tar.zst)
+          checksums=(*.sha256)
+          if (( ${#zip[@]} != 1 || ${#setup[@]} != 1 || ${#executables[@]} != 1 ||
+                ${#archive[@]} != 1 || ${#arch[@]} != 1 || ${#checksums[@]} != 4 )); then
             echo "::error::Expected exactly one ZIP, one setup program, one Linux archive and one Arch package, each with its .sha256 file."
             exit 1
           fi
-          for sum in ./*.sha256; do sha256sum -c "$sum"; done
+          # Compare the whole canonical checksum line produced by the packagers. A checksum
+          # file that names another package cannot verify the one it ships beside.
+          for file in "${zip[0]}" "${setup[0]}" "${archive[0]}" "${arch[0]}"; do
+            if [[ ! -f "$file" || ! -f "$file.sha256" ]] ||
+               ! actual=$(sha256sum -- "$file") ||
+               ! cmp -s -- "$file.sha256" <(printf '%s\n' "$actual"); then
+              echo "::error::$file is missing its matching SHA-256 checksum or does not match it."
+              exit 1
+            fi
+            echo "$file: OK"
+          done
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
@@ -617,15 +632,7 @@ jobs:
           path: dist
       - name: Verify the packages against their SHA-256
         working-directory: dist
-        run: |
-          ls -l
-          if [ "$(ls -1 ./*.zip | wc -l)" -ne 1 ] || [ "$(ls -1 ./*-setup.exe | wc -l)" -ne 1 ] ||
-             [ "$(ls -1 ./*.exe | wc -l)" -ne 1 ] || [ "$(ls -1 ./*.tar.gz | wc -l)" -ne 1 ] ||
-             [ "$(ls -1 ./*.pkg.tar.zst | wc -l)" -ne 1 ] || [ "$(ls -1 ./*.sha256 | wc -l)" -ne 4 ]; then
-            echo "::error::Expected exactly one ZIP, one setup program, one Linux archive and one Arch package, each with its .sha256 file."
-            exit 1
-          fi
-          for sum in ./*.sha256; do sha256sum -c "$sum"; done
+        run: *verify_release_checksums
       # softprops/action-gh-release would otherwise replace same-named assets (a re-run, a re-pushed
       # tag) with a different build of the same version, without a word.
       - name: Refuse to replace the assets of an existing release
