@@ -316,6 +316,19 @@ unlock_prefix() { exec 9<&-; }
 
 # ---------------------------------------------------------------------------------------------------------
 if [ -n "$UNINSTALL" ]; then
+    # As root, a Wine side that is not root's own is left where it is. Stopping it runs what is in its
+    # folder (tools/tracking.sh), ends the programs of its Wine prefix and a process whose number a file
+    # there names: with a user's HOME (the usual way to be root here) all of that is the user's to write,
+    # and would be done as root. One in folders that are root's alone is root's own set-up, and is
+    # stopped and removed as before. The data folder is taken by its own path from here on, so that a
+    # link on the way to it is not followed a second time after the look at who owns what.
+    WINE_SIDE_STAYS=
+    if [ "$(id -u)" = 0 ] && [ -d "$DATA/wine-lens" ]; then
+        if real=$(canonical "$DATA") && [ -n "$real" ]; then DATA=$real; else WINE_SIDE_STAYS=1; fi
+        if [ -n "$(foreign_folder "$DATA")" ] || [ -n "$(foreign_folder "$DATA/wine-lens")" ]; then
+            WINE_SIDE_STAYS=1
+        fi
+    fi
     step "Removing Any2Odyssey from $PREFIX"
     if [ -z "$PACKAGED" ]; then
         lock_prefix
@@ -380,7 +393,9 @@ if [ -n "$UNINSTALL" ]; then
         KEEP=no
         [ ! -d "$DATA/wine-lens" ] || say "   Any2Odyssey is also installed from your distribution's package, which uses the same Wine side."
     fi
-    if [ -d "$DATA/wine-lens" ] && ask "Remove the Wine side ($DATA/wine-lens: your copy of Leia's runtime, about 1 GB)?" $KEEP; then
+    if [ -n "$WINE_SIDE_STAYS" ]; then
+        warn "the Wine side stays in $DATA/wine-lens: it is not in folders that are root's alone, and root does not run what is in it. To stop and remove it, run --uninstall as the account that set it up (the archive's ./install.sh --uninstall, or any2odyssey-setup --uninstall beside the distribution's package)"
+    elif [ -d "$DATA/wine-lens" ] && ask "Remove the Wine side ($DATA/wine-lens: your copy of Leia's runtime, about 1 GB)?" $KEEP; then
         if [ -x "$DATA/wine-lens/tools/tracking.sh" ]; then run "$DATA/wine-lens/tools/tracking.sh" stop >/dev/null 2>&1 || true; fi
         # The serial port's keeper (tools/noxon.sh, or the program it becomes when setup.sh could build one)
         # that tools/ensure-stack.sh left running, found the way that script finds it: the noted number

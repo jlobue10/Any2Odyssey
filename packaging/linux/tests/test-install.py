@@ -1895,6 +1895,80 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assert_removed(sticky / "plain")
 
+    @unittest.skipUnless(os.geteuid() == 0, "needs root: a Wine side that is another user's")
+    def test_root_removal_leaves_a_wine_side_that_is_not_roots_own_and_runs_nothing_in_it(self):
+        # Root with a user's HOME: stopping the Wine side runs a script from its folder and ends the
+        # process a file there names, and all of it is the user's to write.
+        prefix = self.root / "prefix"
+        data = Path(self.env["ANY2ODYSSEY_DATA_DIR"])
+        ran = self.root / "ran"
+        log = self.root / "wineserver seen"
+        tools = self.root / "tools"
+        tools.mkdir()
+        (tools / "wineserver").write_text(f'#!/bin/sh\necho "wineserver $*" >> "{log}"\n')
+        (tools / "wineserver").chmod(0o755)
+        self.env["PATH"] = f"{tools}:{self.env['PATH']}"
+
+        def a_wine_side(owner):
+            result = self.install(prefix)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            wine = data / "wine-lens"
+            (wine / "tools").mkdir(parents=True)
+            (wine / "tools/tracking.sh").write_text(f'#!/bin/sh\necho "$1" >> "{ran}"\n')
+            (wine / "tools/tracking.sh").chmod(0o755)
+            (wine / "scaler.on").touch()
+            for path in (wine, wine / "tools", wine / "tools/tracking.sh"):
+                os.chown(path, owner, owner)
+            return wine
+
+        def removal():
+            for path in (ran, log):
+                path.unlink(missing_ok=True)
+            result = self.run_installer("--prefix", str(prefix), "--uninstall", "--yes")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assert_removed(prefix)
+            return result
+
+        # Another user's: the program goes, the Wine side stays whole and nothing of it was run.
+        wine = a_wine_side(65534)
+        result = removal()
+        self.assertIn(f"note: the Wine side stays in {wine}: it is not in folders that are root's alone",
+                      result.stdout)
+        self.assertTrue((wine / "tools/tracking.sh").is_file() and (wine / "scaler.on").is_file())
+        self.assertFalse(ran.exists(), "root ran the other user's tracking.sh")
+        self.assertFalse(log.exists(), "root ended the programs of the other user's Wine prefix")
+        # So it is with root's own folder inside a data folder that is another user's ...
+        shutil.rmtree(wine)
+        wine = a_wine_side(0)
+        os.chown(data, 65534, 65534)
+        result = removal()
+        self.assertIn("note: the Wine side stays in", result.stdout)
+        self.assertTrue((wine / "tools/tracking.sh").is_file())
+        self.assertFalse(ran.exists() or log.exists())
+        # ... and with a data folder reached through a link in one: what the link names can change.
+        os.chown(data, 0, 0)
+        theirs = self.root / "theirs"
+        theirs.mkdir()
+        os.chown(theirs, 65534, 65534)
+        (theirs / "data").symlink_to(data)
+        self.env["ANY2ODYSSEY_DATA_DIR"] = str(theirs / "data")
+        result = self.install(prefix)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        os.chown(wine, 65534, 65534)
+        result = removal()
+        self.assertIn(f"note: the Wine side stays in {wine}:", result.stdout)
+        self.assertFalse(ran.exists() or log.exists())
+        # Root's own, through the same link, is stopped and removed as it always was.
+        for path in (wine, wine / "tools", wine / "tools/tracking.sh"):
+            os.chown(path, 0, 0)
+        result = self.install(prefix)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        result = removal()
+        self.assertNotIn("the Wine side stays", result.stdout)
+        self.assertFalse(wine.exists())
+        self.assertEqual(ran.read_text(), "stop\n")
+        self.assertIn("wineserver -k", log.read_text())
+
     def test_nothing_installed_can_be_written_by_others_whatever_the_umask(self):
         # With umask 000 the menu entry and the Wine setup, which are run as the user later, were
         # writable by everybody (the program itself, the icon and the documents never were).
