@@ -1,18 +1,23 @@
 version: 2
 updates:
-  # Cargo.lock already gates every release through the cargo-deny CI job
-  # (advisories + yanked = deny). Dependabot adds the other half: keeping
-  # the lockfile fresh so those advisories never have something to catch.
-  - package-ecosystem: cargo
-    directory: /
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
-
-  # Workflow actions are SHA-pinned and verified by scripts/check-action-pins.sh;
-  # dependabot keeps the pins current instead of them rotting.
+  # The workflows name each action by commit, and scripts/check-action-pins.sh (run by CI) checks every
+  # one of them. Dependabot proposes the commit of a newer release and rewrites the version in the
+  # comment beside it; a week's proposals come as one pull request.
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 2
+    groups:
+      actions:
+        patterns:
+          - "*"
+    ignore:
+      # Named by a commit of its master branch that was chosen by hand, with a comment that says which
+      # (what its `stable` branch did to 0.9.4 is told in scripts/check-action-pins.sh). Left to hand.
+      - dependency-name: dtolnay/rust-toolchain
+
+  # No entry for cargo, on purpose. THIRD-PARTY-LICENSES.md and THIRD-PARTY-LICENSES-LINUX.md name every
+  # crate with its version and CI compares both with the dependency tree, so a pull request that changes
+  # Cargo.lock alone cannot pass. Advisories and yanked versions fail the "Dependency policy" job
+  # (cargo-deny) of every CI and release run instead.
