@@ -28,6 +28,10 @@ To remove it again, run the copy of the installer that the installation keeps; t
 command when it finishes (`~/.local/share/any2odyssey/install.sh --uninstall`, or the same under the folder
 given with --prefix). From this archive, `./install.sh --uninstall` removes the installation under ~/.local,
 and one made with `--prefix DIR` when given the same `--prefix DIR`.
+Run removal as the account that installed the program. A root run can remove a system installation from
+root-owned directories, but leaves the user's Wine setup alone. To stop and remove that setup, run the
+archive's `./install.sh --uninstall` as the account that set up Wine, or use `any2odyssey-setup --uninstall`
+for the distribution package.
 
 The installer uses a Windows drive it finds by itself only when exactly one is mounted and it is not a
 removable one; a drive it cannot place (a network share) it asks about with a warning, and does not use
