@@ -1,0 +1,18 @@
+version: 2
+updates:
+  # Cargo.lock already gates every release through the cargo-deny CI job
+  # (advisories + yanked = deny). Dependabot adds the other half: keeping
+  # the lockfile fresh so those advisories never have something to catch.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  # Workflow actions are SHA-pinned and verified by scripts/check-action-pins.sh;
+  # dependabot keeps the pins current instead of them rotting.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
