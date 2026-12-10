@@ -193,12 +193,16 @@ impl ControlEvents {
 }
 
 /// 32-hex-digit session id for per-worker event names. Taken from the
-/// system's CSPRNG, so the names are unguessable and not merely distinct:
-/// a same-session observer can neither pre-create a name nor signal a
-/// worker's stop event ahead of it. Where the system RNG refuses, the old
-/// mixing of clock, PID and stack address stands in — distinct but
-/// guessable — because a session that keeps running with guessable names
-/// is worth more than one that will not start.
+/// system's CSPRNG, so a name cannot be told before it is used: a program
+/// in this session cannot make the events first, which `Event::create`
+/// refuses and which would keep the worker from starting. That is all it
+/// buys. The id is no secret once it is used: the name is on the worker's
+/// command line and in the session's object directory, so a program in
+/// the session can still open a worker's stop event and signal it. Where
+/// the system RNG refuses, the old mixing of clock, PID and stack address
+/// stands in — distinct but guessable — because a session that keeps
+/// running with guessable names is worth more than one that will not
+/// start.
 pub fn new_session_id() -> String {
     let mut bytes = [0u8; 16];
     // SAFETY: `bytes` is a valid, fully initialized buffer for the call's
