@@ -543,15 +543,14 @@ class InstallerTests(unittest.TestCase):
         (self.system / "usr/bin/any2odyssey-setup").touch()
         # --dry-run names both and removes neither.
         result = self.run_installer("--prefix", prefix, "--uninstall", "--yes", "--dry-run")
-        if os.geteuid() != 0:
-            self.assertIn(f"would run: rm -f {side}/scaler.on", result.stdout)
+        self.assertIn(f"would run: rm -f {side}/scaler.on", result.stdout)
         self.assertTrue(rule.is_file() and (side / "scaler.on").is_file(), result.stdout)
         result = self.run_installer("--prefix", prefix, "--uninstall", "--yes")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse(rule.exists(), result.stdout)
         self.assertTrue((side / "any2odyssey-weaver").exists(), result.stdout)
         # Without the rule the command cannot be sent: the weaver is not left trying at every picture.
-        self.assertEqual((side / "scaler.on").exists(), os.geteuid() == 0, result.stdout)
+        self.assertFalse((side / "scaler.on").exists(), result.stdout)
 
     def test_the_scaler_step_says_what_is_missing_and_switches_nothing_on_without_a_wine_side(self):
         side, rule = self.scaler_fixture()
@@ -580,7 +579,6 @@ class InstallerTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
                 self.assertIn("--windows-root", result.stderr)
 
-    @unittest.skipIf(os.geteuid() == 0, "Wine teardown runs only as the installing user")
     def test_uninstall_stops_the_serial_port_keeper_and_only_in_its_own_wine_prefix(self):
         wine_lens = Path(self.env["ANY2ODYSSEY_DATA_DIR"]) / "wine-lens"
         (wine_lens / "tools").mkdir(parents=True)
@@ -882,7 +880,7 @@ class InstallerTests(unittest.TestCase):
         # Answered with yes, the Wine side goes and nothing else of the data does.
         result = self.run_installer("--uninstall", "--yes")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual((data / "wine-lens").exists(), os.geteuid() == 0)
+        self.assertFalse((data / "wine-lens").exists())
         for file in kept[:2]:
             self.assertTrue(file.is_file(), f"--uninstall --yes removed {file}")
 
@@ -963,11 +961,6 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(words, [f"{home}/.local/share/any2odyssey/install.sh", "--uninstall"])
         result = subprocess.run([*SHELL, *words], cwd=self.root, env=self.env, text=True,
                                 capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
-        if os.geteuid() == 0:
-            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-            self.assertIn("refusing to remove files as root", result.stderr)
-            self.assertTrue((home / ".local/bin/any2odyssey").is_file())
-            return
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(f"Removing Any2Odyssey from {home}/.local\n", result.stdout)
         self.assert_removed(home / ".local")
@@ -988,11 +981,6 @@ class InstallerTests(unittest.TestCase):
         result = subprocess.run([*SHELL, "./install.sh", "--uninstall"], cwd=elsewhere / "share/any2odyssey",
                                 env=environment, text=True, capture_output=True, timeout=30,
                                 stdin=subprocess.DEVNULL)
-        if os.geteuid() == 0:
-            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-            self.assertIn("refusing to remove files as root", result.stderr)
-            self.assertTrue((home / ".local/bin/any2odyssey").is_file())
-            return
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(f"Removing Any2Odyssey from {home}/.local\n", result.stdout)
         self.assert_removed(home / ".local")
@@ -1343,10 +1331,8 @@ class InstallerTests(unittest.TestCase):
         result = self.run_installer("--prefix", str(prefix), "--uninstall", "--yes")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         seen = (self.root / "lock seen").read_text().splitlines()
-        expected = ["update-desktop-database 0", "gtk-update-icon-cache 0"]
-        if os.geteuid() != 0:
-            expected.append("wineserver 0")
-        self.assertEqual(seen, expected, result.stdout + result.stderr)
+        self.assertEqual(seen, ["update-desktop-database 0", "gtk-update-icon-cache 0", "wineserver 0"],
+                         result.stdout + result.stderr)
 
     def a_setup_that_copies_its_scripts(self):
         """The archive's setup, as far as the installer's look at a Wine side goes: it puts its scripts
@@ -1544,7 +1530,6 @@ class InstallerTests(unittest.TestCase):
             os.close(terminal)
         return status, text.decode(errors="replace")
 
-    @unittest.skipIf(os.geteuid() == 0, "Wine teardown runs only as the installing user")
     def test_removing_an_archive_installation_keeps_the_wine_side_a_package_uses_too(self):
         # The package's set-up tells whoever still has an installation from the archive to remove it,
         # and says the settings and the depth model stay. That removal then asked "Remove the Wine side
@@ -1904,35 +1889,85 @@ class InstallerTests(unittest.TestCase):
             result = self.install(fine)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertTrue((fine / "bin/any2odyssey").is_file())
-        # Uninstall checks ownership before touching the installed program, too.
+        # Uninstalling is not refused: a root run of an earlier version may have put the files there.
         os.chown(sticky / "plain", 65534, 65534)
         result = self.run_installer("--prefix", str(sticky / "plain"), "--uninstall")
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("refusing to remove files as root", result.stderr)
-        self.assertTrue((sticky / "plain/bin/any2odyssey").is_file())
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_removed(sticky / "plain")
 
-    @unittest.skipUnless(os.geteuid() == 0, "needs root: checks privileged uninstall")
-    def test_root_uninstall_rejects_a_writable_prefix_and_preserves_the_wine_side(self):
+    @unittest.skipUnless(os.geteuid() == 0, "needs root: a Wine side that is another user's")
+    def test_root_removal_leaves_a_wine_side_that_is_not_roots_own_and_runs_nothing_in_it(self):
+        # Root with a user's HOME: stopping the Wine side runs a script from its folder and ends the
+        # process a file there names, and all of it is the user's to write.
         prefix = self.root / "prefix"
+        data = Path(self.env["ANY2ODYSSEY_DATA_DIR"])
+        ran = self.root / "ran"
+        log = self.root / "wineserver seen"
+        tools = self.root / "tools"
+        tools.mkdir()
+        (tools / "wineserver").write_text(f'#!/bin/sh\necho "wineserver $*" >> "{log}"\n')
+        (tools / "wineserver").chmod(0o755)
+        self.env["PATH"] = f"{tools}:{self.env['PATH']}"
+
+        def a_wine_side(owner):
+            result = self.install(prefix)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            wine = data / "wine-lens"
+            (wine / "tools").mkdir(parents=True)
+            (wine / "tools/tracking.sh").write_text(f'#!/bin/sh\necho "$1" >> "{ran}"\n')
+            (wine / "tools/tracking.sh").chmod(0o755)
+            (wine / "scaler.on").touch()
+            for path in (wine, wine / "tools", wine / "tools/tracking.sh"):
+                os.chown(path, owner, owner)
+            return wine
+
+        def removal():
+            for path in (ran, log):
+                path.unlink(missing_ok=True)
+            result = self.run_installer("--prefix", str(prefix), "--uninstall", "--yes")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assert_removed(prefix)
+            return result
+
+        # Another user's: the program goes, the Wine side stays whole and nothing of it was run.
+        wine = a_wine_side(65534)
+        result = removal()
+        self.assertIn(f"note: the Wine side stays in {wine}: it is not in folders that are root's alone",
+                      result.stdout)
+        self.assertTrue((wine / "tools/tracking.sh").is_file() and (wine / "scaler.on").is_file())
+        self.assertFalse(ran.exists(), "root ran the other user's tracking.sh")
+        self.assertFalse(log.exists(), "root ended the programs of the other user's Wine prefix")
+        # So it is with root's own folder inside a data folder that is another user's ...
+        shutil.rmtree(wine)
+        wine = a_wine_side(0)
+        os.chown(data, 65534, 65534)
+        result = removal()
+        self.assertIn("note: the Wine side stays in", result.stdout)
+        self.assertTrue((wine / "tools/tracking.sh").is_file())
+        self.assertFalse(ran.exists() or log.exists())
+        # ... and with a data folder reached through a link in one: what the link names can change.
+        os.chown(data, 0, 0)
+        theirs = self.root / "theirs"
+        theirs.mkdir()
+        os.chown(theirs, 65534, 65534)
+        (theirs / "data").symlink_to(data)
+        self.env["ANY2ODYSSEY_DATA_DIR"] = str(theirs / "data")
         result = self.install(prefix)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        for mode in (0o775, 0o777):
-            with self.subTest(mode=mode):
-                (prefix / "bin").chmod(mode)
-                result = self.run_installer("--prefix", str(prefix), "--uninstall", "--yes")
-                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                self.assertIn("refusing to remove files as root", result.stderr)
-                self.assertTrue((prefix / "bin/any2odyssey").is_file())
-
-        (prefix / "bin").chmod(0o755)
-        wine = Path(self.env["ANY2ODYSSEY_DATA_DIR"]) / "wine-lens"
-        wine.mkdir(parents=True)
-        (wine / "scaler.on").touch()
-        result = self.run_installer("--prefix", str(prefix), "--uninstall", "--yes")
+        os.chown(wine, 65534, 65534)
+        result = removal()
+        self.assertIn(f"note: the Wine side stays in {wine}:", result.stdout)
+        self.assertFalse(ran.exists() or log.exists())
+        # Root's own, through the same link, is stopped and removed as it always was.
+        for path in (wine, wine / "tools", wine / "tools/tracking.sh"):
+            os.chown(path, 0, 0)
+        result = self.install(prefix)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assert_removed(prefix)
-        self.assertIn(f"the Wine side stays in {wine}", result.stdout)
-        self.assertTrue((wine / "scaler.on").is_file())
+        result = removal()
+        self.assertNotIn("the Wine side stays", result.stdout)
+        self.assertFalse(wine.exists())
+        self.assertEqual(ran.read_text(), "stop\n")
+        self.assertIn("wineserver -k", log.read_text())
 
     def test_nothing_installed_can_be_written_by_others_whatever_the_umask(self):
         # With umask 000 the menu entry and the Wine setup, which are run as the user later, were

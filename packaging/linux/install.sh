@@ -198,11 +198,9 @@ quoted() {
 # than root can change: one that is not root's, or one that others may write to. A sticky folder such as
 # /tmp counts only as that nearest one, where this script would make something itself; further up nobody
 # but root can rename or replace what is root's in it. Prints nothing when every folder is root's alone.
-# Installation allows group write permission for Debian's staff-owned /usr/local. The strict check
-# used before privileged removal also treats a group-writable path as foreign.
+# A group's write permission is not counted: Debian's /usr/local is the staff group's to write.
 foreign_folder() {
     at=$1
-    strict=${2:-}
     while [ ! -d "$at" ]; do
         at=${at%/*}
         [ -n "$at" ] || at=/
@@ -213,10 +211,6 @@ foreign_folder() {
         facts=$(stat -c '%u %a' -- "$at" 2>/dev/null) || { printf '%s\n' "$at"; return 0; }
         mode=${facts#* }
         case ${mode#"${mode%?}"} in 2 | 3 | 6 | 7) open=1 ;; *) open= ;; esac
-        if [ -n "$strict" ]; then
-            owner_and_group=${mode%?}
-            case ${owner_and_group#"${owner_and_group%?}"} in 2 | 3 | 6 | 7) open=1 ;; esac
-        fi
         sticky=
         [ ${#mode} -lt 4 ] || case ${mode%???} in 1 | 3 | 5 | 7) sticky=1 ;; esac
         if [ "${facts% *}" != 0 ] || { [ -n "$open" ] && { [ -z "$sticky" ] || [ -n "$nearest" ]; }; }; then
@@ -322,18 +316,17 @@ unlock_prefix() { exec 9<&-; }
 
 # ---------------------------------------------------------------------------------------------------------
 if [ -n "$UNINSTALL" ]; then
-    ROOT_UNINSTALL=
-    if [ "$(id -u)" = 0 ]; then
-        ROOT_UNINSTALL=1
-        if [ -z "$PACKAGED" ]; then
-            for folder in "$PREFIX" "$BIN" "$SHARE/applications" "$SHARE/icons/hicolor/256x256/apps" \
-                          "$APPDIR" "$APPDIR/wine-lens" "$APPDIR/wine-lens/tools" "$DOCDIR"; do
-                foreign=$(foreign_folder "$folder" strict)
-                if [ -n "$foreign" ] || [ "$(canonical "$folder")" != "$folder" ]; then
-                    echo "install: refusing to remove files as root through ${foreign:-$folder}; use the account the installation belongs to" >&2
-                    exit 1
-                fi
-            done
+    # As root, a Wine side that is not root's own is left where it is. Stopping it runs what is in its
+    # folder (tools/tracking.sh), ends the programs of its Wine prefix and a process whose number a file
+    # there names: with a user's HOME (the usual way to be root here) all of that is the user's to write,
+    # and would be done as root. One in folders that are root's alone is root's own set-up, and is
+    # stopped and removed as before. The data folder is taken by its own path from here on, so that a
+    # link on the way to it is not followed a second time after the look at who owns what.
+    WINE_SIDE_STAYS=
+    if [ "$(id -u)" = 0 ] && [ -d "$DATA/wine-lens" ]; then
+        if real=$(canonical "$DATA") && [ -n "$real" ]; then DATA=$real; else WINE_SIDE_STAYS=1; fi
+        if [ -n "$(foreign_folder "$DATA")" ] || [ -n "$(foreign_folder "$DATA/wine-lens")" ]; then
+            WINE_SIDE_STAYS=1
         fi
     fi
     step "Removing Any2Odyssey from $PREFIX"
@@ -385,8 +378,7 @@ if [ -n "$UNINSTALL" ]; then
                 warn "the scaler's udev rule could not be removed or reloaded (see the message above)"
             # Without the rule the command cannot be sent. A Wine side that stays (below: beside a package's
             # program, or kept by choice) would go on trying at every picture and note a refusal each time.
-            if [ -z "$ROOT_UNINSTALL" ] && [ -e "$DATA/wine-lens/scaler.on" ] &&
-               { [ -n "$DRY" ] || [ ! -f "$RULES_DIR/$SCALER_RULES_NAME" ]; }; then
+            if [ -e "$DATA/wine-lens/scaler.on" ] && { [ -n "$DRY" ] || [ ! -f "$RULES_DIR/$SCALER_RULES_NAME" ]; }; then
                 run rm -f "$DATA/wine-lens/scaler.on"
             fi
         fi
@@ -401,8 +393,8 @@ if [ -n "$UNINSTALL" ]; then
         KEEP=no
         [ ! -d "$DATA/wine-lens" ] || say "   Any2Odyssey is also installed from your distribution's package, which uses the same Wine side."
     fi
-    if [ -n "$ROOT_UNINSTALL" ] && [ -d "$DATA/wine-lens" ]; then
-        warn "the Wine side stays in $DATA/wine-lens; run the archive's --uninstall as the account that set it up to stop and remove it"
+    if [ -n "$WINE_SIDE_STAYS" ]; then
+        warn "the Wine side stays in $DATA/wine-lens: it is not in folders that are root's alone, and root does not run what is in it. To stop and remove it, run --uninstall as the account that set it up (the archive's ./install.sh --uninstall, or any2odyssey-setup --uninstall beside the distribution's package)"
     elif [ -d "$DATA/wine-lens" ] && ask "Remove the Wine side ($DATA/wine-lens: your copy of Leia's runtime, about 1 GB)?" $KEEP; then
         if [ -x "$DATA/wine-lens/tools/tracking.sh" ]; then run "$DATA/wine-lens/tools/tracking.sh" stop >/dev/null 2>&1 || true; fi
         # The serial port's keeper (tools/noxon.sh, or the program it becomes when setup.sh could build one)
@@ -475,7 +467,8 @@ if [ -z "$PACKAGED" ]; then
     # rm -rf, the desktop entry), and whoever can change a folder on the way can swap what a path names
     # between two system calls: a root installer in another user's folder writes where that user points it.
     # No care taken over one file closes that (the desktop entry's private staging below narrows it for that
-    # file only), so such an installation is refused as a whole. Uninstall checks its own paths above.
+    # file only), so such an installation is refused as a whole. Uninstalling is not: its files may have
+    # been put there by a root run of an earlier version, and it removes names, it does not write.
     if [ "$(id -u)" = 0 ]; then
         for folder in "$BIN" "$SHARE/applications" "$SHARE/icons/hicolor/256x256/apps" "$APPDIR" "$DOCDIR"; do
             foreign=$(foreign_folder "$folder")
