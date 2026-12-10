@@ -152,9 +152,17 @@ Useful evidence to collect while testing: `companion.log` (with `companion.old.l
 
 ## Pending hardware verification
 
-The changes made in 0.9.1 to 1.0.7 (audit rounds 11 to 25, the Windows setup program, and the five pull requests of 1.0.0) and what 1.1.0, 1.1.1 and 1.1.2 add beyond what their own paragraphs say was seen are covered by the tests above and have not been run with Wine, the camera, the lens, the monitor or a real Wayland desktop. These checks are still to do, on a dual-boot PC with a G90XF; record the results in `CHANGELOG.md`.
+The changes made in 0.9.1 to 1.0.7 (audit rounds 11 to 25, the Windows setup program, and the five pull requests of 1.0.0) and what 1.1.0 to 1.1.3 add beyond what their own paragraphs say was seen are covered by the tests above and have not been run with Wine, the camera, the lens, the monitor or a real Wayland desktop. These checks are still to do, on a dual-boot PC with a G90XF; record the results in `CHANGELOG.md`.
 
 Some of the Windows checks below end with a note *Seen in a window*. In audit round 22 the Windows controls were run in their own window on Windows 11 without the monitor: a build with no conversion engine, on a desktop that is never shown, with input posted to the window as messages, a display scale of 150 or 200 % given to the window by the message Windows sends for one, and pictures taken by the program itself. What a note names was seen there; what it names as not seen is still to do, and so is every item without a note.
+
+New in 1.1.3 (the corrections of an audit round, #239 to #246. Nothing of it was looked at on the monitor, with a camera, under Wine or on Windows by eye: the tests above and the workflows' builds are what it rests on. The removal was run as root in a test tree, with the Wine side of another account, of root, and behind another account's link; the new check of the release's packages was run on the published files of 1.1.2, which pass, and on copies with a checksum file doubled or renamed, which do not):
+
+- Linux, G90XF, with **Scaler 3D mode (experimental)** ticked: start a still picture on the Odyssey 3D output and do not move the pointer. As soon as the picture shows, the line under the output ends with `Scaler 3D mode: on.`, or with the reason why not.
+- Linux, G90XF: untick and tick that box. It changes at once. `touch` and `rm` of `scaler.on` beside the helper in a terminal show in the box the next time the page is drawn.
+- Linux, eye tracking: it starts with the webcam as in 1.1.2 (the camera bridge now stops asking for formats once its list is full; a webcam does not fill it).
+- Linux, an installation from the archive with the Odyssey 3D set up: `sudo -E ./install.sh --uninstall` (root with your HOME) removes the program, leaves the Wine side and says how to remove it; `./install.sh --uninstall` as yourself then stops and removes it as before.
+- Windows, G90XF: start and stop the conversion several times, and change a setting that restarts it. It behaves as in 1.1.2 (the events between the controls and the conversion have other names).
 
 New in 1.1.2 (the corrections of an audit round, #224 to #234. Nothing of it was looked at on the monitor, under a real session of Leia's service, on Windows by eye or with a Thunderbolt drive: the tests above and the workflows' builds are what it rests on. The new check of a program's header that the lens's stand-ins make was run under Wine 11.23 on a test program and six of Wine's own libraries, and passed each):
 
