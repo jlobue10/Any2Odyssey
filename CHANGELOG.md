@@ -2,6 +2,23 @@
 
 Any2Odyssey follows [Semantic Versioning](https://semver.org/). Versions continue from Any2Odd 0.7.3, whose own changelog ships with its source archive on [itch.io](https://zhandragon.itch.io/any2odd).
 
+## 1.1.3 (2026-12-10)
+
+The corrections of an audit round over 1.1.2 (#239 to #246). Nothing here changes how the program is used. None of it was run on the monitor; see `docs/TESTING.md` for what is still to check.
+
+### Fixed
+
+- **Linux: run as root, the removal no longer stops and removes a Wine side that is another account's** (#246). Stopping it runs a script from the Wine side's folder and ends the programs of its Wine prefix; with a user's HOME all of that is the user's to write, and root did it. Such a Wine side now stays where it is, with a note that says how to remove it. One that is root's own is stopped and removed as before, and removal as root is refused nowhere.
+- **Releases: each package is checked against its own `.sha256` file before it is attested and published** (#244). The earlier check counted four checksum files and checked whatever they named, so one that named another package would have passed and left a package unchecked. No release had such a file.
+
+### Changed
+
+- **Linux, Odyssey 3D: the page reads the scaler's files at most every quarter of a second, not at every frame** (#240). It reads them again at once after its own box is switched, when the helper is another one, and when the Odyssey 3D output starts, shows its picture or stops. What the installer or a terminal did shows up to a quarter of a second later than before.
+- **Linux, eye tracking: the camera bridge stops asking the camera for formats once its list is full** (#245). The list it sends is the same.
+- **Windows: the names of the events between the controls and a conversion come from the system's random numbers** (#241), so another program in the session cannot make them first and keep a conversion from starting. The names are no secret once they are in use.
+- The check of a program's header that the lens's stand-ins make (1.1.2) has a test of its own, and a build refuses headers in which the magic number is not that of its own word size (#239). Nothing changes in a build.
+- Workflows: Dependabot proposes newer versions of the actions the workflows use, a week's in one pull request (#242). This release is the first built with `actions/checkout` 7.0.1, `actions/upload-artifact` 7.0.2, `actions/download-artifact` 8.0.2 and `softprops/action-gh-release` 3.0.5 (#243); a download whose checksum does not match what was uploaded now fails the release where it was a warning.
+
 ## 1.1.2 (2026-12-08)
 
 The corrections of an audit round over 1.1.1 (#224 to #234). Nothing here changes how the program is used. None of it was run on the monitor; see `docs/TESTING.md` for what is still to check.
