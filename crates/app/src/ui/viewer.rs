@@ -764,6 +764,43 @@ struct Woven {
     words: u64,
 }
 
+/// What the page last read about the scaler (`ViewerState::scaler_probe`),
+/// with what it was read for and when.
+#[cfg(target_os = "linux")]
+struct ScalerSeen {
+    at: std::time::Instant,
+    helper: Option<PathBuf>,
+    /// Which state the Odyssey 3D output was in (off, starting, showing,
+    /// failed), without what the state carries.
+    stage: std::mem::Discriminant<WeaverStatus>,
+    probe: crate::scaler::Probe,
+}
+
+#[cfg(target_os = "linux")]
+impl ScalerSeen {
+    /// How long a read stands.
+    const EVERY: std::time::Duration = std::time::Duration::from_millis(250);
+
+    /// Whether this read still answers at `now` for `helper` with the output
+    /// in the state `stage`. Never across a change of that state: the helper
+    /// sends the scaler its command while the output is starting, and has
+    /// written what came of it (`scaler.sent`, `scaler.log`) by the time it
+    /// says that the picture shows. A read taken while it was starting and
+    /// served at the first frame that shows the picture would say the wrong
+    /// thing about the scaler, and with a still picture no frame follows by
+    /// itself to put it right.
+    fn stands(
+        &self,
+        now: std::time::Instant,
+        helper: Option<&Path>,
+        stage: std::mem::Discriminant<WeaverStatus>,
+    ) -> bool {
+        now.saturating_duration_since(self.at) < Self::EVERY
+            && self.helper.as_deref() == helper
+            && self.stage == stage
+    }
+}
+
 pub struct ViewerState {
     document: Document,
     options: Options,
@@ -802,12 +839,12 @@ pub struct ViewerState {
     /// The weaver's line as it was last put into the status for the picture
     /// that is showing.
     weaver_said: Option<String>,
-    /// The scaler's state as the page last read it, the helper path it was
-    /// read for, and the moment: the reads are stat-family syscalls and the
-    /// page is painted at every frame, so they are taken at most every
-    /// `scaler_probe`'s while, and never across a change of helper.
+    /// The scaler's state as the page last read it: the reads are
+    /// stat-family syscalls and the page is painted at every frame, so they
+    /// are taken at most every so often (`scaler_probe`), and never across a
+    /// change of helper or of what the output is doing.
     #[cfg(target_os = "linux")]
-    scaler: Option<(std::time::Instant, Option<PathBuf>, crate::scaler::Probe)>,
+    scaler: Option<ScalerSeen>,
     /// The live screen while it is being shown.
     #[cfg(target_os = "linux")]
     live: Option<crate::live::Live>,
@@ -1131,20 +1168,31 @@ impl ViewerState {
     /// stat-family syscalls. What the page, the installer or a terminal did
     /// is seen as before — this long later at the very most — and at once
     /// after the page's own switch (`scaler_box`), and never across a change
-    /// of helper.
+    /// of helper or of what the output is doing (`ScalerSeen::stands`): what
+    /// the helper did to the scaler at a start shows at the first frame of
+    /// the picture, as it did when every frame read the disk.
     #[cfg(target_os = "linux")]
     fn scaler_probe(&mut self) -> &crate::scaler::Probe {
-        const EVERY: std::time::Duration = std::time::Duration::from_millis(250);
-        let helper = self.weaver.helper().map(Path::to_owned);
-        let fresh = self
+        let now = std::time::Instant::now();
+        let stage = std::mem::discriminant(&self.weaver.status());
+        let helper = self.weaver.helper();
+        let stands = self
             .scaler
             .as_ref()
-            .is_some_and(|(at, had, _)| at.elapsed() < EVERY && *had == helper);
-        if !fresh {
-            let scaler = crate::scaler::Scaler::beside(self.weaver.helper());
-            self.scaler = Some((std::time::Instant::now(), helper, scaler.probe()));
+            .is_some_and(|seen| seen.stands(now, helper, stage));
+        if !stands {
+            self.scaler = Some(ScalerSeen {
+                at: now,
+                helper: helper.map(Path::to_owned),
+                stage,
+                probe: crate::scaler::Scaler::beside(helper).probe(),
+            });
         }
-        &self.scaler.as_ref().expect("the probe was just taken").2
+        &self
+            .scaler
+            .as_ref()
+            .expect("the probe was just taken")
+            .probe
     }
 
     /// The Odyssey 3D output's line with what there is to say about the
@@ -4697,5 +4745,55 @@ mod tests {
         assert!(!state.output_open);
         let _ = ctx.run(egui::RawInput::default(), |ctx| state.show_output(ctx));
         assert!(!state.lens.holds_picture());
+    }
+
+    /// The page's read of the scaler is kept for a quarter of a second, and
+    /// not across what changes the answer: another helper, or the output
+    /// going from starting to showing, which is when the helper has sent the
+    /// scaler its command.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_read_of_the_scaler_stands_for_a_while_and_not_across_a_change_of_the_output() {
+        use std::mem::discriminant;
+        use std::time::{Duration, Instant};
+        let starting = discriminant(&WeaverStatus::Starting);
+        let showing = discriminant(&WeaverStatus::On {
+            eyes: None,
+            note: None,
+        });
+        // (a second on, so that a moment before it can be named below)
+        let at = Instant::now() + Duration::from_secs(1);
+        let helper = Path::new("/somewhere/any2odyssey-weaver");
+        let seen = ScalerSeen {
+            at,
+            helper: Some(helper.to_owned()),
+            stage: starting,
+            probe: crate::scaler::Probe {
+                chosen: true,
+                installed: true,
+                picture: None,
+                refused: None,
+            },
+        };
+        let soon = at + Duration::from_millis(249);
+        assert!(seen.stands(at, Some(helper), starting));
+        assert!(seen.stands(soon, Some(helper), starting));
+        assert!(!seen.stands(at + ScalerSeen::EVERY, Some(helper), starting));
+        // The picture shows: what the helper wrote on the way is read now.
+        assert!(!seen.stands(soon, Some(helper), showing));
+        // What the state carries (eyes found, a note) is no change of it.
+        let with_eyes = discriminant(&WeaverStatus::On {
+            eyes: Some(true),
+            note: Some("x".into()),
+        });
+        assert_eq!(showing, with_eyes);
+        assert!(!seen.stands(
+            soon,
+            Some(Path::new("/elsewhere/any2odyssey-weaver")),
+            starting
+        ));
+        assert!(!seen.stands(soon, None, starting));
+        // A clock that reads earlier than the read does not end it.
+        assert!(seen.stands(at - Duration::from_millis(1), Some(helper), starting));
     }
 }
