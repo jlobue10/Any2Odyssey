@@ -33,6 +33,21 @@ pub struct Scaler {
     side: Option<PathBuf>,
 }
 
+/// What one frame of the page needs to know about the scaler beside a
+/// helper, read at once (see [`Scaler::probe`]).
+pub struct Probe {
+    /// Whether the output is to switch the mode.
+    pub chosen: bool,
+    /// Whether the set-up built the program that sends the command.
+    pub installed: bool,
+    /// What there is to say about the scaler beside a picture that is
+    /// showing, if anything was asked for.
+    pub picture: Option<String>,
+    /// Why the scaler did not take its command at the last start that sent
+    /// one, if it did not.
+    pub refused: Option<String>,
+}
+
 impl Scaler {
     pub fn beside(helper: Option<&Path>) -> Scaler {
         let side = helper
@@ -100,6 +115,19 @@ impl Scaler {
         // it is the answer to "off" when the picture ended.
         let reason = said.lines().next()?.trim().strip_prefix("error:")?.trim();
         Some(crate::lens_switch::tidy(reason))
+    }
+
+    /// Everything a frame of the page reads about the scaler, taken at once:
+    /// the page is painted at every frame and the reads are stat-family
+    /// syscalls, so it takes them from here at most every so often (the
+    /// viewer's `scaler_probe`), not once per question.
+    pub fn probe(&self) -> Probe {
+        Probe {
+            chosen: self.chosen(),
+            installed: self.installed(),
+            picture: self.with_the_picture(),
+            refused: self.refused(),
+        }
     }
 }
 
@@ -198,6 +226,37 @@ mod tests {
             scaler.with_the_picture().as_deref(),
             Some("Scaler 3D mode: not on (no scaler).")
         );
+    }
+
+    #[test]
+    fn the_probe_carries_what_a_frame_of_the_page_reads() {
+        let (dir, helper) = side();
+        let scaler = Scaler::beside(Some(&helper));
+        let probe = scaler.probe();
+        assert!(!probe.chosen && !probe.installed);
+        assert!(probe.picture.is_none() && probe.refused.is_none());
+        std::fs::create_dir(dir.path().join("build")).unwrap();
+        std::fs::write(dir.path().join("build/any2odyssey-scaler"), "").unwrap();
+        scaler.choose(true).unwrap();
+        std::fs::write(
+            dir.path().join("scaler.log"),
+            "error: the monitor's scaler was not found\n",
+        )
+        .unwrap();
+        let probe = scaler.probe();
+        assert!(probe.chosen && probe.installed);
+        assert_eq!(
+            probe.refused.as_deref(),
+            Some("the monitor's scaler was not found")
+        );
+        assert_eq!(
+            probe.picture.as_deref(),
+            Some("Scaler 3D mode: not on (the monitor's scaler was not found).")
+        );
+        std::fs::write(dir.path().join("scaler.sent"), "").unwrap();
+        let probe = scaler.probe();
+        assert_eq!(probe.picture.as_deref(), Some("Scaler 3D mode: on."));
+        assert!(probe.chosen && probe.installed);
     }
 
     #[test]

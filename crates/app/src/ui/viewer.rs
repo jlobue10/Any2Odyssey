@@ -802,6 +802,12 @@ pub struct ViewerState {
     /// The weaver's line as it was last put into the status for the picture
     /// that is showing.
     weaver_said: Option<String>,
+    /// The scaler's state as the page last read it, the helper path it was
+    /// read for, and the moment: the reads are stat-family syscalls and the
+    /// page is painted at every frame, so they are taken at most every
+    /// `scaler_probe`'s while, and never across a change of helper.
+    #[cfg(target_os = "linux")]
+    scaler: Option<(std::time::Instant, Option<PathBuf>, crate::scaler::Probe)>,
     /// The live screen while it is being shown.
     #[cfg(target_os = "linux")]
     live: Option<crate::live::Live>,
@@ -863,6 +869,8 @@ impl Default for ViewerState {
             weaver: Weaver::with_helper(None),
             woven: None,
             weaver_said: None,
+            #[cfg(target_os = "linux")]
+            scaler: None,
             #[cfg(target_os = "linux")]
             live: None,
             #[cfg(target_os = "linux")]
@@ -1118,14 +1126,34 @@ impl ViewerState {
         did
     }
 
+    /// The scaler's state, read from the disk at most every quarter of a
+    /// second: the page is painted at every frame and the reads are
+    /// stat-family syscalls. What the page, the installer or a terminal did
+    /// is seen as before — this long later at the very most — and at once
+    /// after the page's own switch (`scaler_box`), and never across a change
+    /// of helper.
+    #[cfg(target_os = "linux")]
+    fn scaler_probe(&mut self) -> &crate::scaler::Probe {
+        const EVERY: std::time::Duration = std::time::Duration::from_millis(250);
+        let helper = self.weaver.helper().map(Path::to_owned);
+        let fresh = self
+            .scaler
+            .as_ref()
+            .is_some_and(|(at, had, _)| at.elapsed() < EVERY && *had == helper);
+        if !fresh {
+            let scaler = crate::scaler::Scaler::beside(self.weaver.helper());
+            self.scaler = Some((std::time::Instant::now(), helper, scaler.probe()));
+        }
+        &self.scaler.as_ref().expect("the probe was just taken").2
+    }
+
     /// The Odyssey 3D output's line with what there is to say about the
     /// scaler while a picture shows (`Scaler::with_the_picture`).
-    fn weaver_line(&self, status: &WeaverStatus) -> String {
+    fn weaver_line(&mut self, status: &WeaverStatus) -> String {
         let line = status.describe();
         #[cfg(target_os = "linux")]
         if let WeaverStatus::On { .. } = status {
-            let scaler = crate::scaler::Scaler::beside(self.weaver.helper());
-            if let Some(scaler) = scaler.with_the_picture() {
+            if let Some(scaler) = self.scaler_probe().picture.as_deref() {
                 return format!("{line} {scaler}");
             }
         }
@@ -1134,28 +1162,37 @@ impl ViewerState {
 
     /// The box for the scaler's 3D mode (experimental), under the Odyssey 3D
     /// output's line: the choice is a file beside the helper (`scaler`), so
-    /// it is read from there at every frame and the box shows what the
-    /// installer or a terminal did as well.
+    /// the box shows what the installer or a terminal did as well. The reads
+    /// are the page's shared probe (`scaler_probe`) — taken at most every
+    /// quarter of a second, and again at once after this box's own switch.
     #[cfg(target_os = "linux")]
     fn scaler_box(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        let scaler = crate::scaler::Scaler::beside(self.weaver.helper());
-        let was = scaler.chosen();
-        let mut on = was;
+        let (chosen, installed) = {
+            let probe = self.scaler_probe();
+            (probe.chosen, probe.installed)
+        };
+        let mut on = chosen;
         // One that is chosen can always be cleared, whatever is missing.
         ui.add_enabled(
-            scaler.installed() || was,
+            installed || chosen,
             egui::Checkbox::new(&mut on, SCALER_BOX),
         )
         .on_hover_text(SCALER_HINT)
         .on_disabled_hover_text(SCALER_MISSING);
-        if on != was {
+        if on != chosen {
+            let scaler = crate::scaler::Scaler::beside(self.weaver.helper());
             self.status = match scaler.choose(on) {
                 Ok(()) => scaler_line(on, self.weaver.is_running()),
                 Err(e) => format!("The scaler's 3D mode could not be switched: {e}"),
             };
+            // What the switch did to the file shows at once.
+            self.scaler = None;
         }
         if on {
-            if let Some(reason) = scaler.refused() {
+            // None but when the scaler actually refused, so this reads nothing
+            // in the common case; the clone is of a short reason at that.
+            let refused = self.scaler_probe().refused.clone();
+            if let Some(reason) = refused {
                 ui.add(
                     egui::Label::new(
                         RichText::new(format!(
@@ -2161,9 +2198,12 @@ impl ViewerState {
                     }
                 }
                 if state.options.output == Output::Odyssey {
+                    // Taken before the call: the line reads the page's scaler
+                    // probe, which needs the state mutably.
+                    let weaver_status = state.weaver.status();
                     ui.add(
                         egui::Label::new(
-                            RichText::new(state.weaver_line(&state.weaver.status()))
+                            RichText::new(state.weaver_line(&weaver_status))
                                 .color(color(p.muted))
                                 .size(12.0),
                         )
