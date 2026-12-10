@@ -3,13 +3,15 @@
  *
  * The check guards the two import patchers (connreset.c's route_import, weaver-host.c's patch_import):
  * a corrupt or hostile directory must make them skip the module instead of reading or writing outside
- * the image it mapped. These tests feed it well-formed PE32 and PE32+ headers and every malformed
- * corner the validation claims to catch. The PE32+ case is the regression test for the magic check:
- * every module of the wine-lens deployment is PE32+ (setup.sh builds with x86_64-w64-mingw32-gcc),
- * and a check that accepts only IMAGE_NT_OPTIONAL_HDR_MAGIC disables both patchers for all of them.
+ * the image it mapped. These tests feed it a well-formed header of the build's own size and every
+ * malformed corner the validation claims to catch. The stand-ins below are those of a 64-bit build,
+ * which is what setup.sh makes (x86_64-w64-mingw32-gcc): there winnt.h defines
+ * IMAGE_NT_OPTIONAL_HDR_MAGIC as the PE32+ magic, so a PE32+ header is taken and a PE32 one is not.
  *
  * No Windows, Wine or hardware is needed: the loader's types and VirtualQuery are stood in for here,
- * as the other native tests of this folder do. What the real loader maps is a hardware check.
+ * as the other native tests of this folder do. What the real loader maps is a hardware check, and
+ * that the real IMAGE_NT_OPTIONAL_HDR_MAGIC is the one stood in for here is held by the header's own
+ * _Static_assert where the real headers are (the compile check of CI).
  */
 #include <assert.h>
 #include <stdint.h>
@@ -32,8 +34,10 @@ typedef size_t SIZE_T;
 
 #define IMAGE_DOS_SIGNATURE 0x5A4D /* "MZ" */
 #define IMAGE_NT_SIGNATURE 0x4550  /* "PE\0\0" */
-#define IMAGE_NT_OPTIONAL_HDR_MAGIC 0x10b
+#define IMAGE_NT_OPTIONAL_HDR32_MAGIC 0x10b
 #define IMAGE_NT_OPTIONAL_HDR64_MAGIC 0x20b
+/* As winnt.h has it under _WIN64, beside the 64-bit IMAGE_NT_HEADERS below. */
+#define IMAGE_NT_OPTIONAL_HDR_MAGIC IMAGE_NT_OPTIONAL_HDR64_MAGIC
 #define IMAGE_DIRECTORY_ENTRY_IMPORT 1
 
 /* The real IMAGE_DOS_HEADER is 64 bytes with e_lfanew at 0x3C; so is this one. */
@@ -125,13 +129,17 @@ static IMAGE_NT_HEADERS *make_image(WORD magic, WORD size_of_optional, DWORD rva
 int main(void)
 {
     /* A well-formed PE32+ header is taken: this is what every module of the deployment is, and what
-     * both patchers must be able to read. (A PE32 magic is taken too; note that on a 64-bit build a
-     * real PE32 image is then turned away by the SizeOfOptionalHeader check below, as it must be,
-     * because the fields would be read at the wrong offsets.) */
+     * both patchers must be able to read. */
     make_image(IMAGE_NT_OPTIONAL_HDR64_MAGIC, OPT_SIZE, 16);
     assert(checked_image_header(image) == (const IMAGE_NT_HEADERS *)(image + 128));
-    make_image(IMAGE_NT_OPTIONAL_HDR_MAGIC, OPT_SIZE, 16);
-    assert(checked_image_header(image) != NULL);
+    assert(IMAGE_NT_OPTIONAL_HDR_MAGIC == IMAGE_NT_OPTIONAL_HDR64_MAGIC);
+
+    /* A PE32 header is not, whatever it says of its optional header's size: a 64-bit build would
+     * read its fields at the wrong offsets. (A real one says 224, and fails that check as well.) */
+    make_image(IMAGE_NT_OPTIONAL_HDR32_MAGIC, OPT_SIZE, 16);
+    assert(checked_image_header(image) == NULL);
+    make_image(IMAGE_NT_OPTIONAL_HDR32_MAGIC, 224, 16);
+    assert(checked_image_header(image) == NULL);
 
     /* A magic that is neither is not. */
     make_image(0x999, OPT_SIZE, 16);

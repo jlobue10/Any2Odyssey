@@ -5,12 +5,15 @@
 /* The NT offset comes from the image. Validate it against the mapped header
  * region before using it to find SizeOfImage or the import directory.
  *
- * Both optional-header magics pass, because the fields are read through the build's own
- * IMAGE_NT_HEADERS layout: every module of the wine-lens set-up is PE32+ (0x20b — it is built
- * with x86_64-w64-mingw32-gcc into a 64-bit prefix), and a check for IMAGE_NT_OPTIONAL_HDR_MAGIC
- * (0x10b) alone turned all of them away, silently disabling both import patchers. An image of
- * the other size is still turned away where it would be misread: the SizeOfOptionalHeader check
- * below rejects an optional header smaller than this build reads it as. */
+ * IMAGE_NT_OPTIONAL_HDR_MAGIC is the magic of the build's own word size: winnt.h defines it as the
+ * PE32+ one (0x20b) under _WIN64, which is how setup.sh builds every module of the set-up, and as the
+ * PE32 one (0x10b) otherwise. So it names the images whose fields IMAGE_NT_HEADERS reads where they
+ * are, and an image of the other size is turned away. The line below holds a build to that: it is
+ * compiled against the real headers by the compile check of CI, and against the stand-ins of
+ * tests/test-image-header.c. */
+_Static_assert(IMAGE_NT_OPTIONAL_HDR_MAGIC ==
+                   (sizeof(((const IMAGE_NT_HEADERS *)0)->OptionalHeader) == 240 ? 0x20b : 0x10b),
+               "IMAGE_NT_OPTIONAL_HDR_MAGIC is not the magic of the layout IMAGE_NT_HEADERS reads");
 static const IMAGE_NT_HEADERS *checked_image_header(const BYTE *base)
 {
     MEMORY_BASIC_INFORMATION region;
@@ -29,8 +32,7 @@ static const IMAGE_NT_HEADERS *checked_image_header(const BYTE *base)
     nt = (const IMAGE_NT_HEADERS *)(base + dos->e_lfanew);
     if (nt->Signature != IMAGE_NT_SIGNATURE ||
         nt->FileHeader.SizeOfOptionalHeader < sizeof(nt->OptionalHeader) ||
-        (nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR_MAGIC &&
-         nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) ||
+        nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR_MAGIC ||
         nt->OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_IMPORT)
         return NULL;
     return nt;
