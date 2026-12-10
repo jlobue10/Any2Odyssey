@@ -214,14 +214,18 @@ static void list_formats(void)
                                                .width = fs.discrete.width, .height = fs.discrete.height };
                 if (xioctl(cam, VIDIOC_ENUM_FRAMEINTERVALS, &fi) < 0 || fi.type != V4L2_FRMIVAL_TYPE_DISCRETE)
                     break;
-                if (!fi.discrete.numerator || n > sizeof text - 64) continue;
+                if (!fi.discrete.numerator) continue;
                 n += snprintf(text + n, sizeof text - n, "%c%c%c%c %u %u %u\n", fd.pixelformat & 0xff,
                               (fd.pixelformat >> 8) & 0xff, (fd.pixelformat >> 16) & 0xff,
                               (fd.pixelformat >> 24) & 0xff, fs.discrete.width, fs.discrete.height,
                               (fi.discrete.denominator + fi.discrete.numerator / 2) / fi.discrete.numerator);
+                /* The next row must have the same headroom. Once it does not fit,
+                 * no later entry would be added either, so stop asking the driver. */
+                if (n > sizeof text - 64) goto done;
             }
         }
     }
+done:
     put('R', 0, text, n);
 }
 

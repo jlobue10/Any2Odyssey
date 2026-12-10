@@ -29,6 +29,7 @@ enum failure { NONE, ALLOCATION, ONE_BUFFER, QUERY, MAP, QUEUE, STREAM_ON };
 static enum failure fail_at;
 static unsigned fail_index, allocated, mapped, releases;
 static void *mappings[NBUF];
+static unsigned interval_queries;
 
 static int fail(int error) { errno = error; return -1; }
 
@@ -40,6 +41,29 @@ static int test_ioctl(int fd, unsigned long request, ...)
     va_start(ap, request);
     arg = va_arg(ap, void *);
     va_end(ap);
+    if (request == VIDIOC_ENUM_FMT) {
+        struct v4l2_fmtdesc *format = arg;
+        if (format->index) return fail(EINVAL);
+        format->pixelformat = v4l2_fourcc('M', 'J', 'P', 'G');
+        return 0;
+    }
+    if (request == VIDIOC_ENUM_FRAMESIZES) {
+        struct v4l2_frmsizeenum *size = arg;
+        if (size->index) return fail(EINVAL);
+        size->type = V4L2_FRMSIZE_TYPE_DISCRETE;
+        size->discrete.width = 640;
+        size->discrete.height = 480;
+        return 0;
+    }
+    if (request == VIDIOC_ENUM_FRAMEINTERVALS) {
+        struct v4l2_frmivalenum *interval = arg;
+        interval_queries++;
+        if (interval->index >= 4096) return fail(EINVAL);
+        interval->type = V4L2_FRMIVAL_TYPE_DISCRETE;
+        interval->discrete.numerator = 1;
+        interval->discrete.denominator = 60;
+        return 0;
+    }
     if (request == VIDIOC_S_FMT) {
         /* A driver may refuse format changes until its existing buffers are freed. */
         return allocated ? fail(EBUSY) : 0;
@@ -126,6 +150,33 @@ static void start_then_retry(enum failure failure, unsigned index)
     assert(!allocated && !mapped && !nbufs && !streaming);
 }
 
+static void list_stops_when_the_reply_is_full(void)
+{
+    const char line[] = "MJPG 640 480 60\n";
+    const size_t line_size = sizeof line - 1;
+    unsigned char packet[16 + 8192];
+    uint32_t length;
+    int sockets[2];
+    char request[] = "L";
+
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
+    conn = sockets[0];
+    gone = 0;
+    command(request);
+    close(sockets[0]);
+    ssize_t received = recv(sockets[1], packet, sizeof packet, MSG_WAITALL);
+    close(sockets[1]);
+    assert(received >= 16 && packet[0] == 'R');
+    memcpy(&length, packet + 4, sizeof length);
+    assert((size_t)received == 16 + length && length > 8192 - 64 && length <= 8192);
+    assert(length % line_size == 0);
+    for (size_t offset = 0; offset < length; offset += line_size)
+        assert(memcmp(packet + 16 + offset, line, line_size) == 0);
+    printf("Format enumeration: %u interval queries for %zu output rows\n", interval_queries, length / line_size);
+    fflush(stdout);
+    assert(interval_queries == length / line_size);
+}
+
 int main(void)
 {
     start_then_retry(ONE_BUFFER, 0);
@@ -138,5 +189,6 @@ int main(void)
     start_then_retry(STREAM_ON, 0);
     start_then_retry(NONE, 0);
     puts("camera buffer cleanup and retry tests passed (16 cases)");
+    list_stops_when_the_reply_is_full();
     return 0;
 }
