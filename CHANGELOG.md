@@ -4,7 +4,7 @@ Any2Odyssey follows [Semantic Versioning](https://semver.org/). Versions continu
 
 ## 1.1.4 (2026-12-12)
 
-One repair on Windows (#248): the first 3D start after a graphics driver update. Nothing else changes, and nothing changes on Linux. It was run on the PC with the G90XF; what was not looked at by eye is in `docs/TESTING.md`.
+One repair on Windows (#248): the first 3D start after a graphics driver update, and two dependencies in newer versions. Nothing else changes. It was run on the PC with the G90XF; what was not looked at by eye is in `docs/TESTING.md`.
 
 ### Fixed
 
@@ -16,6 +16,10 @@ One repair on Windows (#248): the first 3D start after a graphics driver update.
   - Windows no longer puts a "not responding" stand-in in place of the engine's window, and should it close the conversion all the same the status line says so in words.
 
   Run on the PC with the G90XF with NVIDIA's cache emptied for the conversion alone (`CUDA_CACHE_PATH`): 3D active after 66 and 74 s with the conversion answering throughout, where 1.1.3 gave up at 94 s; a stop 25 s into the load ended it in 0.2 s; a start with the cache filled is as before (about 6 s there, no note). Not looked at by eye (the PC was locked): the note on the monitor, and a click on the black window. See `docs/TESTING.md`.
+
+### Changed
+
+- Dependencies: `owned_ttf_parser` 0.25.3 and `ab_glyph` 0.2.33. Version 0.25.1 of the first, which 1.1.3 was built with, has been withdrawn from crates.io, and the dependency check refuses a withdrawn version; the second is the version made for the new one. They read and draw the fonts of the controls' text and of the icons; the licenses are the same (Apache-2.0), and the icons come out byte for byte as before.
 
 ## 1.1.3 (2026-12-10)
 

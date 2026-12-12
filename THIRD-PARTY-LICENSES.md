@@ -16,7 +16,7 @@ cargo tree -p any2odyssey --target x86_64-pc-windows-msvc -e normal --prefix non
 
 | Crate | Version | License |
 | --- | --- | --- |
-| `ab_glyph` | 0.2.32 | Apache-2.0 |
+| `ab_glyph` | 0.2.33 | Apache-2.0 |
 | `ab_glyph_rasterizer` | 0.1.10 | Apache-2.0 |
 | `accesskit` | 0.21.1 | MIT OR Apache-2.0 |
 | `accesskit_consumer` | 0.31.0 | MIT OR Apache-2.0 |
@@ -103,7 +103,7 @@ cargo tree -p any2odyssey --target x86_64-pc-windows-msvc -e normal --prefix non
 | `once_cell` | 1.21.4 | MIT OR Apache-2.0 |
 | `open` | 5.4.5 | MIT |
 | `option-ext` | 0.2.0 | MPL-2.0 |
-| `owned_ttf_parser` | 0.25.1 | Apache-2.0 |
+| `owned_ttf_parser` | 0.25.3 | Apache-2.0 |
 | `parking_lot` | 0.12.5 | MIT OR Apache-2.0 |
 | `parking_lot_core` | 0.9.12 | MIT OR Apache-2.0 |
 | `percent-encoding` | 2.3.2 | MIT OR Apache-2.0 |
@@ -201,7 +201,7 @@ The notices are the copyright lines of the license and copyright files in each c
 
 | Crate and version | Used under | Copyright notices |
 | --- | --- | --- |
-| `ab_glyph` 0.2.32 | Apache-2.0 | no notice in the package; authors per its manifest: Alex Butler |
+| `ab_glyph` 0.2.33 | Apache-2.0 | no notice in the package; authors per its manifest: Alex Butler |
 | `ab_glyph_rasterizer` 0.1.10 | Apache-2.0 | no notice in the package; authors per its manifest: Alex Butler |
 | `accesskit` 0.21.1 | MIT | no notice in the package; authors per its manifest: The AccessKit contributors |
 | `accesskit_consumer` 0.31.0 | MIT | no notice in the package; authors per its manifest: The AccessKit contributors |
@@ -288,7 +288,7 @@ The notices are the copyright lines of the license and copyright files in each c
 | `once_cell` 1.21.4 | MIT | no notice in the package; authors per its manifest: Aleksey Kladov |
 | `open` 5.4.5 | MIT | `Copyright © 2015 Sebastian Thiel` |
 | `option-ext` 0.2.0 | MPL-2.0 | no notice in the package; authors per its manifest: Simon Ochsenreither |
-| `owned_ttf_parser` 0.25.1 | Apache-2.0 | no notice in the package; authors per its manifest: Alex Butler |
+| `owned_ttf_parser` 0.25.3 | Apache-2.0 | no notice in the package; authors per its manifest: Alex Butler |
 | `parking_lot` 0.12.5 | MIT | `Copyright (c) 2016 The Rust Project Developers` |
 | `parking_lot_core` 0.9.12 | MIT | `Copyright (c) 2016 The Rust Project Developers` |
 | `percent-encoding` 2.3.2 | MIT | `Copyright (c) 2013-2025 The rust-url developers` |
