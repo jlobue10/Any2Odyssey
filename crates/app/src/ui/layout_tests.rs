@@ -311,6 +311,8 @@ fn long_statuses() -> Vec<String> {
     giving_up.start_requested();
     let mut prerequisite = Supervisor::new(true);
     prerequisite.start_requested();
+    let mut closed_as_hung = Supervisor::new(true);
+    closed_as_hung.start_requested();
     vec![
         "Could not load saved settings: expected value at line 1 column 1. Automatic conversion is disabled, and so is the daily update check until you turn it back on from the About page. Fix the settings file and reopen, or choose settings and click Apply to save them with a backup of the original.".to_owned(),
         recovering.worker_exited(1, Some(engine_closed), now),
@@ -321,6 +323,14 @@ fn long_statuses() -> Vec<String> {
             now,
         ),
         "Starting 3D — checking prerequisites and loading the AI model.".to_owned(),
+        // A load long enough to be announced, and the longest line that can
+        // follow it: Windows closing the worker in the middle of that load.
+        any2odyssey_core::engine::ENGINE_LOADING_STATUS.to_owned(),
+        closed_as_hung.worker_exited(
+            any2odyssey_core::supervisor::CLOSED_AS_NOT_RESPONDING,
+            Some(any2odyssey_core::engine::ENGINE_LOADING_STATUS),
+            now,
+        ),
     ]
 }
 
