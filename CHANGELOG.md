@@ -2,7 +2,9 @@
 
 Any2Odyssey follows [Semantic Versioning](https://semver.org/). Versions continue from Any2Odd 0.7.3, whose own changelog ships with its source archive on [itch.io](https://zhandragon.itch.io/any2odd).
 
-## Unreleased
+## 1.1.4 (2026-12-12)
+
+One repair on Windows (#248): the first 3D start after a graphics driver update. Nothing else changes, and nothing changes on Linux. It was run on the PC with the G90XF; what was not looked at by eye is in `docs/TESTING.md`.
 
 ### Fixed
 
