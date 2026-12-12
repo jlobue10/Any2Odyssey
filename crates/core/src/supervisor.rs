@@ -272,9 +272,19 @@ pub fn classify(code: i32) -> ExitKind {
     }
 }
 
+/// The exit code of a program that Windows closed as not responding
+/// (0xCFFFFFFF, with an "Application Hang" entry in the event log). The
+/// worker never returns it. It was the end of two starts in a row after a
+/// graphics driver update: the engine's window answers nothing while the
+/// model loads, and that load took a minute and a half.
+pub const CLOSED_AS_NOT_RESPONDING: i32 = 0xCFFF_FFFFu32 as i32;
+
 /// The first sentence of the status line for an exit code, without a period.
 fn describe(code: i32) -> String {
     match code {
+        CLOSED_AS_NOT_RESPONDING => {
+            "Windows closed the 3D engine as not responding while it was starting".to_owned()
+        }
         exit_code::READY_AND_STOPPED_CLEANLY => "The 3D engine closed".to_owned(),
         exit_code::RENDERER_ERROR => "Conversion stopped".to_owned(),
         exit_code::ALREADY_RUNNING => "Another renderer is already running".to_owned(),
@@ -1172,6 +1182,19 @@ mod tests {
         assert_eq!(
             msg,
             "The 3D engine closed. Recovery attempt 1 in 8 seconds."
+        );
+        assert!(s.retry_pending());
+        // The code Windows leaves when it closes a program as not
+        // responding, as the status file read on 2026-12-12: named, with the
+        // worker's last state, and retried like any other failure.
+        assert_eq!(CLOSED_AS_NOT_RESPONDING, -805306369);
+        assert_eq!(classify(CLOSED_AS_NOT_RESPONDING), ExitKind::Failure);
+        let mut s = Supervisor::new(true);
+        s.start_requested();
+        let msg = s.worker_exited(CLOSED_AS_NOT_RESPONDING, Some("Starting conversion"), t0());
+        assert_eq!(
+            msg,
+            "Windows closed the 3D engine as not responding while it was starting. Last renderer status: Starting conversion. Recovery attempt 1 in 8 seconds."
         );
         assert!(s.retry_pending());
         // Codes the worker does not define still show the number.

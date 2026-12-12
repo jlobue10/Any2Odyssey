@@ -9,7 +9,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use any2odyssey_core::engine::{ENGINE_CORE_HINT, ENGINE_READY_TIMEOUT_SECS};
+use any2odyssey_core::engine::{
+    start_wait, StartWait, ENGINE_CORE_HINT, ENGINE_LOADING_STATUS, ENGINE_LOAD_TIMEOUT_SECS,
+    ENGINE_READY_TIMEOUT_SECS, ENGINE_SLOW_LOAD_SECS,
+};
 use any2odyssey_core::frame_wake::DispatchDeadline;
 use any2odyssey_core::ipc;
 use any2odyssey_core::log::Logger;
@@ -22,7 +25,8 @@ use windows::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThreadId, TerminateProcess, WaitForMultipleObjects, INFINITE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetMessageW, PostThreadMessageW, TranslateMessage, MSG, WM_TIMER,
+    DisableProcessWindowsGhosting, DispatchMessageW, GetMessageW, PostThreadMessageW,
+    TranslateMessage, MSG, WM_TIMER,
 };
 
 use crate::engine::{self, EngineLibrary};
@@ -33,6 +37,7 @@ use crate::mirror::{
 use crate::overlay::OverlayController;
 use crate::processes::{current_pid, ParentWatch};
 use crate::source_notice::SourceNotice;
+use crate::start_notice::StartNotice;
 use crate::win;
 
 /// How long the controls wait for a signalled worker before killing it
@@ -224,6 +229,18 @@ pub fn run(event_name: &str, parent_pid: u32, source_hwnd: isize, prefs: Prefere
         Arc::new(move |m: &str| l.log(m))
     };
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    // Samsung's engine shows its output window and then loads its model on
+    // that window's thread, which answers nothing until it is done: three
+    // seconds as a rule, a minute and a half after a graphics driver update.
+    // Windows counts a window like that as a program that stopped responding
+    // after five seconds: a click on it puts a "not responding" stand-in in
+    // its place, and closing that ends this process in the middle of the load
+    // (exit code 0xCFFFFFFF, an Application Hang in the event log). The
+    // window is neither stuck nor the user's to close: the controls stop this
+    // worker, and its watchdog ends it when they cannot. Before any window
+    // exists, for the whole process.
+    // SAFETY: no preconditions.
+    unsafe { DisableProcessWindowsGhosting() };
     // A non-zero source is the window the controls selected for Window/Active
     // capture; 0 legitimately means "the whole desktop". Validate the non-zero
     // case here so a stale or forged handle fails with a clear message instead
@@ -433,12 +450,31 @@ fn run_inner(
     library.start(surface.hwnd(), prefs.side_by_side, ENGINE_CORE_HINT);
     let mut started = true;
     let hwnd = surface.hwnd();
+    // Set once the engine's output has answered: its model is loaded and it
+    // draws. Until then the engine is in the middle of its load.
+    let engine_running = Cell::new(false);
+    // The engine's Stop is for an engine that runs. No release has called it
+    // during a load: the loop used to wait for the engine's thread for the
+    // whole of it, and a stop requested meanwhile ended with the controls
+    // killing the worker seven seconds later. Ending the process is what
+    // happened then and is what happens now, at once: nothing of the engine
+    // is on the screen yet but its black window, which goes with the process.
+    let stop_engine = |started: &mut bool| {
+        if !std::mem::replace(started, false) {
+            return;
+        }
+        if engine_running.get() {
+            library.stop(&stop_event);
+        } else {
+            log("The engine was still loading its model; ending the worker without the engine's Stop.");
+        }
+    };
     // An idle loop is woken only by these timers; without them the stop event
     // and the parent's liveness would go unevaluated between frames.
     if !mirror::set_timer(hwnd, TIMER_POLL, Mirror::poll_interval().as_millis() as u32)
         || !mirror::set_timer(hwnd, TIMER_OVERLAY, 100)
     {
-        library.stop(&stop_event);
+        stop_engine(&mut started);
         return Err(fail(
             exit_code::RENDERER_ERROR,
             "Renderer error: could not start the poll timer",
@@ -446,6 +482,12 @@ fn run_inner(
     }
 
     let mut ready = false;
+    // When the engine's output first answered, and whether a load longer
+    // than any ordinary one has been announced.
+    let mut answered_at: Option<Instant> = None;
+    let mut slow_load_told = false;
+    // The note on the Odyssey during such a load.
+    let start_notice = StartNotice::default();
     // Shared, not captured by unique borrow, so the loop can read them while
     // the shutdown closure is alive. `failure` holds the exit code of the
     // first error that stopped the loop; later errors are already ignored.
@@ -459,10 +501,8 @@ fn run_inner(
         mirror::kill_timer(hwnd, TIMER_POLL);
         mirror::kill_timer(hwnd, TIMER_OVERLAY);
         mirror::kill_timer(hwnd, TIMER_UPDATE);
-        if *started {
-            library.stop(&stop_event);
-            *started = false;
-        }
+        start_notice.close();
+        stop_engine(started);
         surface.close();
     };
 
@@ -538,11 +578,43 @@ fn run_inner(
                 // up; "3D active" over a surface showing nothing would hide it.
                 source_notice.status_written();
             }
-            if !ready && begun.elapsed() > Duration::from_secs(ENGINE_READY_TIMEOUT_SECS) {
-                report("Conversion did not initialize. See conversion log.");
+            if !ready
+                && answered_at.is_none()
+                && !slow_load_told
+                && begun.elapsed() >= Duration::from_secs(ENGINE_SLOW_LOAD_SECS)
+            {
+                // The Odyssey shows the engine's black window and nothing
+                // else until the model is loaded. Say what is going on where
+                // the user looks: on that screen and in the status line.
+                slow_load_told = true;
                 log(&format!(
-                    "Conversion did not initialize within {ENGINE_READY_TIMEOUT_SECS} s; stopping the engine."
+                    "The engine is still loading its model after {ENGINE_SLOW_LOAD_SECS} s. After a graphics driver update its GPU kernels are compiled again, which can take a minute or two; waiting up to {ENGINE_LOAD_TIMEOUT_SECS} s."
                 ));
+                report(ENGINE_LOADING_STATUS);
+                source_notice.status_written();
+                if let Err(e) = start_notice.show(screen) {
+                    log(&format!(
+                        "Could not show the note about the long start: {e}"
+                    ));
+                }
+            }
+            let waited = if ready {
+                StartWait::Waiting
+            } else {
+                start_wait(begun.elapsed(), answered_at.map(|at| at.elapsed()))
+            };
+            if waited != StartWait::Waiting {
+                if waited == StartWait::LoadTimedOut {
+                    report("The 3D engine did not finish loading. See conversion log.");
+                    log(&format!(
+                        "The engine did not load its model within {ENGINE_LOAD_TIMEOUT_SECS} s; ending the worker."
+                    ));
+                } else {
+                    report("Conversion did not initialize. See conversion log.");
+                    log(&format!(
+                        "Conversion did not initialize within {ENGINE_READY_TIMEOUT_SECS} s of the engine's output answering; stopping the engine."
+                    ));
+                }
                 // Same code a pre-ready stop produced before; the supervisor
                 // treats every exit alike, only the log line distinguishes it.
                 shutdown(
@@ -567,6 +639,20 @@ fn run_inner(
                 report(&e);
                 shutdown(&mut surface, &mut started, Some(exit_code::RENDERER_ERROR));
                 continue;
+            }
+            if answered_at.is_none() && overlay.attached() {
+                // The model is loaded and the engine draws: from here its
+                // Stop is the way to end it, and the ready limit counts.
+                // The note goes before the desktop is captured.
+                answered_at = Some(Instant::now());
+                engine_running.set(true);
+                start_notice.close();
+                if slow_load_told {
+                    log(&format!(
+                        "The engine's output answered {} s after its start.",
+                        begun.elapsed().as_secs()
+                    ));
+                }
             }
         }
         if msg.hwnd == hwnd && msg.message == WM_TIMER {
@@ -603,9 +689,7 @@ fn run_inner(
         // which the watchdog may have to cut short.
         log(UNREQUESTED_QUIT_LOG);
         report(UNREQUESTED_QUIT_STATUS);
-        if started {
-            library.stop(&stop_event);
-        }
+        stop_engine(&mut started);
         return Err(Exit {
             code: exit_code::RENDERER_ERROR,
             message: None,

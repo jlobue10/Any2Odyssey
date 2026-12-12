@@ -3,7 +3,7 @@
 use any2odyssey_core::geometry::Rect;
 use windows::core::BOOL;
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DwmQueryThumbnailSourceSize, DwmRegisterThumbnail,
     DwmUnregisterThumbnail, DwmUpdateThumbnailProperties, DWMWA_CLOAKED,
@@ -19,9 +19,10 @@ const MONITORINFOF_PRIMARY: u32 = 1;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
     GetWindowTextW, GetWindowThreadProcessId, InternalGetWindowText, IsIconic, IsWindow,
-    IsWindowVisible, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
-    ShowWindow, ShowWindowAsync, GWL_EXSTYLE, GWL_STYLE, HWND_TOPMOST,
-    LAYERED_WINDOW_ATTRIBUTES_FLAGS, SET_WINDOW_POS_FLAGS, SHOW_WINDOW_CMD, WINDOW_EX_STYLE,
+    IsWindowVisible, SendMessageTimeoutW, SetLayeredWindowAttributes, SetWindowLongPtrW,
+    SetWindowPos, SetWindowTextW, ShowWindow, ShowWindowAsync, GWL_EXSTYLE, GWL_STYLE,
+    HWND_TOPMOST, LAYERED_WINDOW_ATTRIBUTES_FLAGS, SET_WINDOW_POS_FLAGS, SHOW_WINDOW_CMD,
+    SMTO_ABORTIFHUNG, WINDOW_EX_STYLE, WM_NULL,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowDisplayAffinity, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
@@ -86,6 +87,32 @@ pub fn stored_title(h: HWND) -> String {
     let mut buf = [0u16; 512];
     let n = unsafe { InternalGetWindowText(h, &mut buf) };
     String::from_utf16_lossy(&buf[..n.clamp(0, buf.len() as i32) as usize])
+}
+/// Whether the thread that owns `h` answers a message within `wait`.
+///
+/// Changing a window's styles, position or title is done by its own thread:
+/// `SetWindowLongPtrW`, `SetWindowPos` and `SetWindowTextW` send it messages
+/// and return when they have been answered. Called for a window of a thread
+/// that is busy, they hold the caller for as long as that thread is. This
+/// asks first, with a message that changes nothing, and gives up after
+/// `wait`; at once where Windows already counts the thread as not
+/// responding.
+pub fn answers(h: HWND, wait: std::time::Duration) -> bool {
+    let mut reply = 0usize;
+    let millis = wait.as_millis().min(u32::MAX as u128) as u32;
+    // SAFETY: `reply` outlives the call; WM_NULL carries no pointers.
+    let sent = unsafe {
+        SendMessageTimeoutW(
+            h,
+            WM_NULL,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            millis,
+            Some(&mut reply),
+        )
+    };
+    sent.0 != 0
 }
 pub fn class_name(h: HWND) -> String {
     let mut buf = [0u16; 256];

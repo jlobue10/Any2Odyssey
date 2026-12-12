@@ -19,6 +19,17 @@ use crate::win::{
 /// summarised at most this often. A requested restore is always logged.
 const RAISE_LOG_INTERVAL: Duration = Duration::from_secs(60);
 
+/// How long one tick waits for the engine's thread to answer before the
+/// output is made click-through. The engine shows its output window first
+/// and loads its model after, on that window's thread, which answers nothing
+/// until the model is loaded: three seconds as a rule, a minute and a half
+/// when the GPU kernels have to be compiled again after a graphics driver
+/// update. Every call that changes the window waits for that thread, so the
+/// first of them held the worker's loop for the whole load: no stop request
+/// was seen, no status written, and the ready limit ran out unnoticed and
+/// ended the engine the moment it was up.
+const ANSWER_WAIT: Duration = Duration::from_millis(20);
+
 pub struct OverlayController {
     worker_pid: u32,
     parent_pid: u32,
@@ -64,6 +75,8 @@ impl OverlayController {
         }
     }
 
+    /// The engine's output is there, its thread has answered and the window
+    /// has its input-safe styles: the model is loaded and the engine draws.
     pub fn attached(&self) -> bool {
         self.configured && self.output.is_some_and(win::is_window)
     }
@@ -105,6 +118,11 @@ impl OverlayController {
             let Some(_) = self.output else { return Ok(()) };
         }
         let output = self.output.expect("set above");
+        // Not before the engine's thread answers: see `ANSWER_WAIT`. Once
+        // it does it is in its drawing loop and answers between two frames.
+        if !self.configured && !win::answers(output, ANSWER_WAIT) {
+            return Ok(());
+        }
         let old = win::ex_style(output);
         let next = desired_overlay_ex_style(old);
         let changed = old != next;
@@ -266,7 +284,10 @@ mod tests {
     /// which is never shown: the raise under test shows its window, topmost,
     /// and that belongs on nobody's screen. Where Windows gives no such
     /// desktop the test runs on the one it was started on.
-    fn on_a_desktop_of_its_own(test: impl FnOnce() + Send) {
+    ///
+    /// `tag` keeps the tests apart: a desktop is opened by name, and two
+    /// tests on one desktop would find each other's stand-in window.
+    fn on_a_desktop_of_its_own(tag: &str, test: impl FnOnce() + Send) {
         use std::ptr::null;
         #[link(name = "user32")]
         unsafe extern "system" {
@@ -282,7 +303,7 @@ mod tests {
             fn CloseDesktop(desktop: isize) -> i32;
         }
         const GENERIC_ALL: u32 = 0x1000_0000;
-        let name = win::wide(&format!("Any2Odyssey-overlay-test-{}", current_pid()));
+        let name = win::wide(&format!("Any2Odyssey-overlay-test-{tag}-{}", current_pid()));
         // SAFETY: a NUL-terminated name that outlives the call; the other
         // pointers are optional and absent.
         let desktop =
@@ -311,12 +332,45 @@ mod tests {
         unsafe { DefWindowProcW(h, m, w, l) }
     }
 
+    /// A stand-in for the engine's window, of its class and with its title,
+    /// in this process and on the calling thread.
+    fn output_window() -> HWND {
+        static CLASS: std::sync::Once = std::sync::Once::new();
+        let class_name = win::wide(ipc::ENGINE_OUTPUT_CLASS);
+        let title = win::wide(ipc::ENGINE_OUTPUT_TITLE);
+        CLASS.call_once(|| {
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(procedure),
+                lpszClassName: PCWSTR(class_name.as_ptr()),
+                ..Default::default()
+            };
+            assert_ne!(unsafe { RegisterClassW(&class) }, 0);
+        });
+        unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                PCWSTR(class_name.as_ptr()),
+                PCWSTR(title.as_ptr()),
+                WS_POPUP,
+                0,
+                0,
+                64,
+                64,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap()
+    }
+
     /// Ctrl+Alt+F8 while the engine is still starting. The request is an
     /// auto-reset event, read once; with no output window yet it was dropped
     /// at the early return, under a log line that it had been asked for.
     #[test]
     fn a_restore_asked_for_before_the_output_window_exists_is_carried_out_when_it_comes() {
-        on_a_desktop_of_its_own(|| {
+        on_a_desktop_of_its_own("restore", || {
             let lines: Rc<RefCell<Vec<String>>> = Rc::default();
             let sink = lines.clone();
             // Keep 3D above apps off: nothing but a requested restore raises.
@@ -337,33 +391,8 @@ mod tests {
             controller.tick(false).unwrap();
             assert!(!controller.attached() && restores() == 0);
 
-            // The 3D picture comes: a stand-in for the engine's window, of
-            // its class and with its title, in this process.
-            let class_name = win::wide(ipc::ENGINE_OUTPUT_CLASS);
-            let title = win::wide(ipc::ENGINE_OUTPUT_TITLE);
-            let class = WNDCLASSW {
-                lpfnWndProc: Some(procedure),
-                lpszClassName: PCWSTR(class_name.as_ptr()),
-                ..Default::default()
-            };
-            assert_ne!(unsafe { RegisterClassW(&class) }, 0);
-            let window = unsafe {
-                CreateWindowExW(
-                    WINDOW_EX_STYLE(0),
-                    PCWSTR(class_name.as_ptr()),
-                    PCWSTR(title.as_ptr()),
-                    WS_POPUP,
-                    0,
-                    0,
-                    64,
-                    64,
-                    None,
-                    None,
-                    None,
-                    None,
-                )
-            }
-            .unwrap();
+            // The 3D picture comes.
+            let window = output_window();
 
             controller.tick(false).unwrap();
             assert!(controller.attached());
@@ -375,6 +404,96 @@ mod tests {
             controller.tick(true).unwrap();
             assert_eq!(restores(), 2, "{:?}", lines.borrow());
             unsafe { DestroyWindow(window) }.unwrap();
+        });
+    }
+
+    /// The engine's window while the model loads: on the screen, of its
+    /// class and with its title, and its thread answers nothing. Making it
+    /// click-through waits for that thread, so it was the worker's loop that
+    /// stood still for the whole load (92 s after a graphics driver update).
+    #[test]
+    fn an_output_whose_thread_does_not_answer_is_left_alone_until_it_does() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::mpsc;
+        use windows::Win32::System::Threading::GetCurrentThreadId;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DispatchMessageW, PeekMessageW, MSG, PM_REMOVE,
+        };
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetThreadDesktop(thread: u32) -> isize;
+            fn SetThreadDesktop(desktop: isize) -> i32;
+        }
+        /// Lets the stand-in's thread go whatever becomes of the test.
+        struct Release<'a>(&'a AtomicBool, &'a AtomicBool);
+        impl Drop for Release<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+                self.1.store(true, Ordering::Release);
+            }
+        }
+
+        on_a_desktop_of_its_own("busy", || {
+            // SAFETY: no preconditions; the handle is the calling thread's.
+            let desktop = unsafe { GetThreadDesktop(GetCurrentThreadId()) };
+            let (made, window) = mpsc::channel::<isize>();
+            let (loaded, done) = (AtomicBool::new(false), AtomicBool::new(false));
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    // SAFETY: a new thread, which has no window yet.
+                    let _ = unsafe { SetThreadDesktop(desktop) };
+                    let output = output_window();
+                    made.send(output.0 as isize).unwrap();
+                    // "Loading the model". Not for ever: code that waits for
+                    // this thread must fail the test, not hang it.
+                    let began = Instant::now();
+                    while !loaded.load(Ordering::Acquire)
+                        && began.elapsed() < Duration::from_secs(10)
+                    {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    // The drawing loop: messages are answered between frames.
+                    let mut msg = MSG::default();
+                    while !done.load(Ordering::Acquire) {
+                        while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                            unsafe { DispatchMessageW(&msg) };
+                        }
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    unsafe { DestroyWindow(output) }.unwrap();
+                });
+                let _release = Release(&loaded, &done);
+                let output = HWND(window.recv().unwrap() as *mut _);
+                let mut controller = OverlayController::new(0, false, false, Box::new(|_| {}));
+                let styles = win::ex_style(output);
+
+                let began = Instant::now();
+                for _ in 0..5 {
+                    controller.tick(false).unwrap();
+                }
+                assert!(
+                    began.elapsed() < Duration::from_secs(2),
+                    "five ticks took {:?}: they waited for the busy thread",
+                    began.elapsed()
+                );
+                assert!(!controller.attached());
+                assert_eq!(win::ex_style(output), styles, "changed before it answered");
+
+                loaded.store(true, Ordering::Release);
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !controller.attached() && Instant::now() < deadline {
+                    controller.tick(false).unwrap();
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                assert!(
+                    controller.attached(),
+                    "not attached once the thread answered"
+                );
+                assert_eq!(
+                    win::ex_style(output) & INPUT_SAFE_EX_STYLES,
+                    INPUT_SAFE_EX_STYLES
+                );
+            });
         });
     }
 }

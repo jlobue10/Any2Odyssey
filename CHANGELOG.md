@@ -2,6 +2,19 @@
 
 Any2Odyssey follows [Semantic Versioning](https://semver.org/). Versions continue from Any2Odd 0.7.3, whose own changelog ships with its source archive on [itch.io](https://zhandragon.itch.io/any2odd).
 
+## Unreleased
+
+### Fixed
+
+- **Windows: the first 3D start after a graphics driver update no longer fails.** After such an update NVIDIA's cache of compiled GPU kernels has nothing for Samsung's model, and the engine compiles them again while it loads: 64 to 92 s on an RTX 5090 where a load otherwise takes three. The engine puts its black, full-screen output window up first and loads on that window's thread, which answers nothing meanwhile. Any2Odyssey made that window click-through as soon as it saw it, which waits for the window's thread, so the conversion's own loop stood still for the whole load. A start that took longer than 30 s was therefore stopped the instant it was ready ("Conversion did not initialize"), a stop asked for meanwhile was not seen and ended with the conversion killed after 7 s, and Windows could close the black window as a program that stopped responding (the conversion then "stopped (-805306369)", an Application Hang in the event log). On the PC this was found on, 3D came up at the fifth attempt, once enough kernels were in the cache. Now:
+  - the output window is left alone until its thread answers, so the conversion keeps running its checks during the load;
+  - the engine has 300 s to load its model, and the 30 s for becoming ready count from the moment its window answers;
+  - a load longer than 12 s is said: the status line reads "Preparing the 3D engine. The first start after a graphics driver update can take a minute or two.", and a note with the same words and the shortcut that turns 3D off is on the Odyssey until the picture comes;
+  - turning 3D off during the load ends the conversion at once (0.2 s where it was 7 s);
+  - Windows no longer puts a "not responding" stand-in in place of the engine's window, and should it close the conversion all the same the status line says so in words.
+
+  Run on the PC with the G90XF with NVIDIA's cache emptied for the conversion alone (`CUDA_CACHE_PATH`): 3D active after 66 and 74 s with the conversion answering throughout, where 1.1.3 gave up at 94 s; a stop 25 s into the load ended it in 0.2 s; a start with the cache filled is as before (about 6 s there, no note). Not looked at by eye (the PC was locked): the note on the monitor, and a click on the black window. See `docs/TESTING.md`.
+
 ## 1.1.3 (2026-12-10)
 
 The corrections of an audit round over 1.1.2 (#239 to #246). Nothing here changes how the program is used. None of it was run on the monitor; see `docs/TESTING.md` for what is still to check.
