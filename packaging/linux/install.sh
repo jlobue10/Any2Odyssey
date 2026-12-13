@@ -1017,9 +1017,31 @@ if CAM=$(webcam_dir) && [ "$(cat "$CAM/power/runtime_status" 2>/dev/null)" = sus
 fi
 
 # ---------------------------------------------------------------------------------------------------------
+# As root, the steps from here on are done only in a data folder that is root's alone. They write there by
+# path, and step 5 runs a set-up that copies, compiles and starts Wine in it: with a user's HOME (sudo -E,
+# or a sudo that keeps HOME) the folder is that user's, who could point root's writes elsewhere with a
+# link, and what root left there (the model, a Wine prefix) the user's own program could neither update
+# nor, for the prefix, use: Wine refuses one that is not its user's. The removal has the same rule for the
+# Wine side (above). The program and the rules are installed all the same: those are root's to install.
+# The data folder is taken by its own path from here on, as the removal takes it.
+DATA_NOT_ROOTS=
+if [ "$(id -u)" = 0 ]; then
+    if real=$(canonical "$DATA") && [ -n "$real" ]; then DATA=$real; else DATA_NOT_ROOTS=$DATA; fi
+    [ -n "$DATA_NOT_ROOTS" ] || DATA_NOT_ROOTS=$(foreign_folder "$DATA")
+fi
+if [ -n "$PACKAGED" ]; then AS_YOURSELF=any2odyssey-setup; else AS_YOURSELF="$(quoted "$APPDIR/install.sh")"; fi
+not_roots() { # <what is left out>
+    say "   skipped: this runs as root, and $DATA_NOT_ROOTS is not root's alone"
+    DATA_SKIPPED="${DATA_SKIPPED:+$DATA_SKIPPED, }$1"
+}
+DATA_SKIPPED=
+
+# ---------------------------------------------------------------------------------------------------------
 step "4. The depth model for 2D -> 3D"
 if [ -z "$MODEL" ]; then
     say "   skipped (--no-model)"
+elif [ -n "$DATA_NOT_ROOTS" ]; then
+    not_roots "the depth model"
 elif [ -f "$DATA/models/depth-anything-v2-small.onnx" ]; then
     say "   already installed"
 elif [ -f "$PROGRAM" ] && [ ! -x "$PROGRAM" ] && [ -z "$DRY" ]; then
@@ -1034,6 +1056,8 @@ fi
 step "5. The Odyssey 3D's lens, eye tracker and weaver (Leia's runtime under Wine)"
 if [ -z "$WANT_ODYSSEY" ]; then
     say "   skipped"
+elif [ -n "$DATA_NOT_ROOTS" ]; then
+    not_roots "the Odyssey 3D's Wine side"
 elif [ -n "$WINE_OLD" ]; then
     say "   skipped: this part needs Wine $WINE_MIN or newer, and this system's package lists have an older one (see the note in step 2)"
 elif ! find_windows; then
@@ -1085,7 +1109,7 @@ older_wine_side() {
     done
     [ -z "$made" ] && [ -n "$now" ] && [ "$(made_from "$BUILT_FILES")" != "$BUILT_1_0_0" ]
 }
-if [ -z "$DRY" ] && older_wine_side; then
+if [ -z "$DRY" ] && [ -z "$DATA_NOT_ROOTS" ] && older_wine_side; then
     warn "the Odyssey 3D's Wine side in $DATA/wine-lens was made by another version of Any2Odyssey and still runs that version's scripts and stand-in libraries; what this version changed in them does not apply until it is made again. With the Windows drive mounted and the monitor awake, run this script again, or: $(quoted "$WINE_LENS/setup.sh") /path/to/that/drive"
 fi
 
@@ -1099,7 +1123,10 @@ if [ -n "$SCALER" ] || [ -e "$SIDE/scaler.on" ]; then step "6. The scaler's 3D m
 SCALER_RULES=$WINE_LENS/$SCALER_RULES_NAME
 [ -f "$SCALER_RULES" ] || SCALER_RULES=$HERE/wine-lens/$SCALER_RULES_NAME
 scaler_rule_installed() { [ -f "$RULES_DIR/$SCALER_RULES_NAME" ] && cmp -s "$SCALER_RULES" "$RULES_DIR/$SCALER_RULES_NAME"; }
-if [ "$SCALER" = no ]; then
+if [ -n "$DATA_NOT_ROOTS" ]; then
+    # (the switch is a file in the Wine side; the rule goes with it, so that the two are set as one)
+    if [ -n "$SCALER" ] || [ -e "$SIDE/scaler.on" ]; then not_roots "the scaler's switch"; fi
+elif [ "$SCALER" = no ]; then
     if [ -e "$SIDE/scaler.on" ] || [ -L "$SIDE/scaler.on" ]; then
         run rm -f "$SIDE/scaler.on"
         say "   switched off: the Odyssey 3D output no longer sends the scaler its command"
@@ -1146,6 +1173,9 @@ else
     say "   switched on: the Odyssey 3D output sends the scaler its command before a picture and after it. What the scaler answered is in $SIDE/scaler.log; --no-scaler switches it off, and so does the box \"Scaler 3D mode (experimental)\" on the viewer's page, which shows the same switch."
 fi
 
+if [ -n "$DATA_SKIPPED" ]; then
+    warn "left out, because root does not write into a data folder that is not root's alone ($DATA): $DATA_SKIPPED. Run $AS_YOURSELF as the account that uses Any2Odyssey, without sudo (it asks for sudo by itself where a step needs it)"
+fi
 say ""
 # The last line does not say Done over a program that cannot start: the two libraries it is linked with or
 # opens first are looked for once more (the package step may have been declined, refused, or without names

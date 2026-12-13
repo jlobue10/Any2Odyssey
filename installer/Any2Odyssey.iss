@@ -319,6 +319,20 @@ var
 begin
   Result := '';
   Package := ExpandConstant('{tmp}\{#PackageFolder}');
+  // Windows PowerShell takes [ and ] in the path after -File for a pattern before it looks for a file
+  // of that very name: it would find no installer, or run the one of another folder whose name the
+  // pattern fits, and Install-Launcher.ps1 names itself the same way for the elevated step. Setup's
+  // folder is under the account's temporary folder, which has a [ only where TEMP was moved to such a
+  // path. Install.cmd asks PowerShell which file it would run; here nothing is run at all.
+  if (Pos('[', Package) > 0) or (Pos(']', Package) > 0) then
+  begin
+    Result := 'Setup unpacks its files to ' + Package + ', and that path has a [ or ] in it. Windows ' +
+      'PowerShell, which runs the installer, takes [ and ] in a path for a pattern: it would not find ' +
+      'the installer there, or would run the one of another folder whose name the pattern fits. Use ' +
+      'the ZIP package instead: extract it to a folder without [ and ] in its path and run Install.cmd ' +
+      'from there. Nothing was installed.';
+    Exit;
+  end;
   if not PackageReady then
   begin
     try
