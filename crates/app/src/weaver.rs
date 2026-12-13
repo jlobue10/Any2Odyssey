@@ -54,6 +54,11 @@ const HEADER_BYTES: u64 = 4096;
 const CAPACITY: u32 = PANEL.0 * 2 * PANEL.1 * 4;
 /// The frame file's whole length. It is made at that length without the
 /// room being taken, so a folder must be known to have the room.
+/// A place gives memory back when so many pictures in a row have left at
+/// least this much of it unused ([`FrameFile::memory_of`]). Less is not
+/// worth asking the system for.
+const SPARE_WORTH: usize = 1 << 20;
+const SMALLER_TURNS: u8 = 4;
 const FILE_BYTES: u64 = HEADER_BYTES + CAPACITY as u64 * PLACES as u64;
 
 /// The bytes this user may still write in the file system `folder` is on;
@@ -88,6 +93,16 @@ fn room_in(_: &Path) -> Option<u64> {
 /// folder that does not say is tried.
 fn has_room(room: Option<u64>) -> bool {
     room.is_none_or(|room| room >= FILE_BYTES)
+}
+
+/// The states of [`WeaverStatus`] by themselves ([`Weaver::stage`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WeaverStage {
+    Idle,
+    NoHelper,
+    Starting,
+    On,
+    Failed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -222,6 +237,8 @@ mod mapped {
     const TMPFS_MAGIC: u64 = 0x0102_1994;
     const PROT_READ_WRITE: c_int = 1 | 2;
     const MAP_SHARED: c_int = 1;
+    /// `FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE`.
+    const PUNCH_HOLE_KEEP_SIZE: c_int = 0x02 | 0x01;
 
     pub struct Places {
         start: *mut u8,
@@ -279,6 +296,22 @@ mod mapped {
             bytes > 0 && unsafe { fallocate(file.as_raw_fd(), 0, at, bytes) } == 0
         }
 
+        /// Give the memory of `bytes` bytes of the file from `at` on back
+        /// to the system; the file stays as long as it is, and those bytes
+        /// read as zeros. False when the system does not. Only pages that
+        /// lie in the range whole are given back: the bytes before `at`
+        /// and after the range keep theirs. What was given back must not
+        /// be touched through the mapping again before [`Places::reserve`]
+        /// has set it aside anew.
+        pub fn release(&self, file: &File, at: u64, bytes: usize) -> bool {
+            let (Ok(at), Ok(bytes)) = (i64::try_from(at), i64::try_from(bytes)) else {
+                return false;
+            };
+            // SAFETY: two numbers and an open descriptor.
+            bytes > 0
+                && unsafe { fallocate(file.as_raw_fd(), PUNCH_HOLE_KEEP_SIZE, at, bytes) } == 0
+        }
+
         /// The `bytes` bytes of the file from `at` on, to write to. `None`
         /// outside the mapping.
         pub fn slice(&mut self, at: u64, bytes: usize) -> Option<&mut [u8]> {
@@ -324,6 +357,10 @@ mod mapped {
             match self.0 {}
         }
 
+        pub fn release(&self, _: &File, _: u64, _: usize) -> bool {
+            match self.0 {}
+        }
+
         pub fn slice(&mut self, _: u64, _: usize) -> Option<&mut [u8]> {
             match self.0 {}
         }
@@ -345,6 +382,12 @@ struct FrameFile {
     /// and how many bytes of each have had memory set aside.
     mapped: Option<mapped::Places>,
     reserved: [usize; PLACES as usize],
+    /// How many pictures in a row each place has been given that left
+    /// [`SPARE_WORTH`] or more of what is set aside for it unused
+    /// ([`FrameFile::memory_of`]), and whether the system gives memory
+    /// back at all.
+    smaller: [u8; PLACES as usize],
+    gives_back: bool,
     /// What each place was drawn in last ([`FrameFile::draw_bottom_up`]):
     /// the drawer's mark and the bytes of its picture. `None` for a place
     /// that holds anything else.
@@ -431,6 +474,8 @@ impl FrameFile {
             flipped: Vec::new(),
             mapped,
             reserved: [0; PLACES as usize],
+            smaller: [0; PLACES as usize],
+            gives_back: true,
             drawn: [None; PLACES as usize],
         })
     }
@@ -451,15 +496,54 @@ impl FrameFile {
     /// memory is refused ends the copying for this file, so the refusal is
     /// not asked for again at every picture and the write that follows
     /// says what is wrong.
+    ///
+    /// A place that has held a larger picture keeps the memory of it, and
+    /// kept it until the output stopped: after 2160 lines (66 MB a place)
+    /// and back to 1080 (17 MB), 149 MB of the session's shared memory for
+    /// nothing. Once [`SMALLER_TURNS`] pictures in a row have left
+    /// [`SPARE_WORTH`] or more of a place unused, what lies behind the
+    /// picture is given back. Not at the first smaller picture: pictures
+    /// of two sizes in turn would have the memory given back and set
+    /// aside again for every one of them.
+    ///
+    /// What is handed out is never more than `reserved` says is set aside,
+    /// before as after: a store into a page of the mapping that has no
+    /// memory ends the process where none is left (SIGBUS). Giving back
+    /// keeps that true. Only whole pages between the picture's end and the
+    /// end of what was set aside go ([`mapped::Places::release`]), so
+    /// every page with a byte of the picture, and every page of another
+    /// place, keeps its memory; and `reserved` comes down to the picture's
+    /// bytes, so a larger picture has its memory set aside anew before any
+    /// of it is handed out.
     fn memory_of(&mut self, place: u32, bytes: usize) -> Option<&mut [u8]> {
         let at = FrameFile::start_of(place);
-        let reserved = &mut self.reserved[place as usize];
-        if *reserved < bytes {
+        let index = place as usize;
+        let reserved = self.reserved[index];
+        if reserved < bytes {
             if !self.mapped.as_ref()?.reserve(&self.file, at, bytes) {
                 self.mapped = None;
                 return None;
             }
-            *reserved = bytes;
+            self.reserved[index] = bytes;
+            self.smaller[index] = 0;
+        } else if self.gives_back && reserved - bytes >= SPARE_WORTH {
+            self.smaller[index] += 1;
+            if self.smaller[index] >= SMALLER_TURNS {
+                self.smaller[index] = 0;
+                let spare = reserved - bytes;
+                if self
+                    .mapped
+                    .as_ref()?
+                    .release(&self.file, at + bytes as u64, spare)
+                {
+                    self.reserved[index] = bytes;
+                } else {
+                    // A file system that cannot: not asked again.
+                    self.gives_back = false;
+                }
+            }
+        } else {
+            self.smaller[index] = 0;
         }
         self.mapped.as_mut()?.slice(at, bytes)
     }
@@ -882,18 +966,31 @@ impl Weaver {
         }
     }
 
-    pub fn status(&self) -> WeaverStatus {
-        if let Some(reason) = &self.failed {
-            return WeaverStatus::Failed(reason.clone());
+    /// Which of its states the output is in, without the words of
+    /// [`Weaver::status`]: nothing is copied for whoever only asks whether
+    /// the state has changed, as the page does several times a frame.
+    pub fn stage(&self) -> WeaverStage {
+        if self.failed.is_some() {
+            return WeaverStage::Failed;
         }
         match &self.session {
-            Some(session) if session.running.on => WeaverStatus::On {
+            Some(session) if session.running.on => WeaverStage::On,
+            Some(_) => WeaverStage::Starting,
+            None if self.helper.is_none() => WeaverStage::NoHelper,
+            None => WeaverStage::Idle,
+        }
+    }
+
+    pub fn status(&self) -> WeaverStatus {
+        match (self.stage(), &self.failed, &self.session) {
+            (WeaverStage::Failed, Some(reason), _) => WeaverStatus::Failed(reason.clone()),
+            (WeaverStage::On, _, Some(session)) => WeaverStatus::On {
                 eyes: session.eyes,
                 note: session.note.clone(),
             },
-            Some(_) => WeaverStatus::Starting,
-            None if self.helper.is_none() => WeaverStatus::NoHelper,
-            None => WeaverStatus::Idle,
+            (WeaverStage::Starting, ..) => WeaverStatus::Starting,
+            (WeaverStage::NoHelper, ..) => WeaverStatus::NoHelper,
+            _ => WeaverStatus::Idle,
         }
     }
 }
@@ -1506,6 +1603,92 @@ mod tests {
         let read = as_read(&frames, 8);
         assert_eq!(read[HEADER_BYTES as usize + 16..][..8], [9; 8]);
         assert_eq!(read[HEADER_BYTES as usize..][..4], [7; 4]);
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    #[test]
+    fn a_place_gives_back_the_memory_of_a_larger_picture_it_no_longer_holds() {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(dir) = tempfile::tempdir_in("/dev/shm") else {
+            eprintln!("skipped: no /dev/shm to make a frame file in");
+            return;
+        };
+        let mut frames = FrameFile::create_in(dir.path()).unwrap();
+        if frames.mapped.is_none() {
+            eprintln!("skipped: /dev/shm is not a file system in memory here");
+            return;
+        }
+        // What the file takes of the system's memory, in bytes.
+        let taken = |frames: &FrameFile| frames.file.metadata().unwrap().blocks() * 512;
+        // Pictures of 4 MB in every place, then small ones.
+        let (large, small) = (1024 * 1024 * 4, 16 * 16 * 4);
+        for _ in 0..PLACES {
+            frames.show_bottom_up(1024, 1024, &vec![7; large]).unwrap();
+        }
+        assert_eq!(frames.reserved, [large; 3]);
+        let with_large = taken(&frames);
+        assert!(with_large >= 3 * large as u64);
+        // Not at the first smaller pictures: two sizes in turn keep their
+        // memory, and so does a picture that is only a little smaller.
+        for turn in 1..SMALLER_TURNS {
+            for _ in 0..PLACES {
+                frames.show_bottom_up(16, 16, &vec![turn; small]).unwrap();
+            }
+            assert_eq!(frames.reserved, [large; 3], "turn {turn}");
+        }
+        frames.show_bottom_up(1024, 1024, &vec![7; large]).unwrap();
+        for _ in 0..PLACES * u32::from(SMALLER_TURNS) {
+            frames
+                .show_bottom_up(1023, 1024, &vec![7; large - 4096])
+                .unwrap();
+        }
+        assert_eq!(frames.reserved, [large; 3]);
+        assert_eq!(frames.smaller, [0; 3]);
+        // Small ones for good: every place lets go of what lies behind
+        // its picture, and the reader finds each picture whole.
+        for turn in 0..SMALLER_TURNS {
+            for _ in 0..PLACES {
+                frames
+                    .show_bottom_up(16, 16, &vec![9 + turn; small])
+                    .unwrap();
+            }
+        }
+        assert_eq!(frames.reserved, [small; 3]);
+        assert!(frames.gives_back);
+        let with_small = taken(&frames);
+        assert!(
+            with_small + 3 * (large as u64 - (1 << 16)) <= with_large,
+            "{with_large} bytes before, {with_small} after"
+        );
+        let read = as_read(&frames, small + 4096);
+        for place in read[HEADER_BYTES as usize..].chunks_exact(small + 4096) {
+            assert!(place[..small]
+                .iter()
+                .all(|&byte| byte == 9 + SMALLER_TURNS - 1));
+        }
+        // A larger picture again: its memory is set aside anew before it
+        // is copied in, and it is there to be read.
+        frames.show_bottom_up(1024, 1024, &vec![5; large]).unwrap();
+        assert_eq!(frames.reserved[frames.place as usize], large);
+        assert!(taken(&frames) >= with_small + large as u64 - (1 << 16));
+        let at = FrameFile::start_of(frames.place);
+        let mut back = vec![0u8; large];
+        std::os::unix::fs::FileExt::read_exact_at(&frames.file, &mut back, at).unwrap();
+        assert!(back.iter().all(|&byte| byte == 5));
+        // A system that does not give memory back is asked once.
+        let mut refused = FrameFile::create_in(dir.path()).unwrap();
+        refused.show_bottom_up(1024, 1024, &vec![7; large]).unwrap();
+        let writable = std::mem::replace(&mut refused.file, File::open(&refused.path).unwrap());
+        refused.reserved = [large; 3];
+        for _ in 0..PLACES * u32::from(SMALLER_TURNS) {
+            refused.show_bottom_up(16, 16, &vec![9; small]).unwrap_err();
+        }
+        assert!(!refused.gives_back);
+        assert_eq!(refused.reserved, [large; 3]);
+        refused.file = writable;
     }
 
     #[cfg(all(
