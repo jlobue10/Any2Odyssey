@@ -154,11 +154,11 @@ Useful evidence to collect while testing: `companion.log` (with `companion.old.l
 
 ## Pending hardware verification
 
-The changes made in 0.9.1 to 1.0.7 (audit rounds 11 to 25, the Windows setup program, and the five pull requests of 1.0.0) and what 1.1.0 to 1.1.4 add beyond what their own paragraphs say was seen are covered by the tests above and have not been run with Wine, the camera, the lens, the monitor or a real Wayland desktop. These checks are still to do, on a dual-boot PC with a G90XF; record the results in `CHANGELOG.md`.
+The changes made in 0.9.1 to 1.0.7 (audit rounds 11 to 25, the Windows setup program, and the five pull requests of 1.0.0) and what 1.1.0 to 1.1.5 add beyond what their own paragraphs say was seen are covered by the tests above and have not been run with Wine, the camera, the lens, the monitor or a real Wayland desktop. These checks are still to do, on a dual-boot PC with a G90XF; record the results in `CHANGELOG.md`.
 
 Some of the Windows checks below end with a note *Seen in a window*. In audit round 22 the Windows controls were run in their own window on Windows 11 without the monitor: a build with no conversion engine, on a desktop that is never shown, with input posted to the window as messages, a display scale of 150 or 200 % given to the window by the message Windows sends for one, and pictures taken by the program itself. What a note names was seen there; what it names as not seen is still to do, and so is every item without a note.
 
-New after 1.1.4 (the corrections of audit round 27, see `CHANGELOG.md`, "Unreleased". Nothing of it was looked at on the monitor, with a camera, under Wine or on Windows: the tests above, and the Windows crate compiled and linted for its target on Linux, are what it rests on):
+New in 1.1.5 (the corrections of audit round 27, #250. The Linux build was installed on the PC with the G90XF and used there with the Odyssey 3D output, where it looked as it should, without these checks being gone through one by one; nothing of it was looked at on Windows: there the workflow's build and tests are what it rests on):
 
 - Linux, G90XF, a game or a video of 60 frames a second on a live screen with TensorRT, `A2O_LIVE_TIMES` set: note whether pictures now wait for their own map (the `w` lines) and that the pointer and motion are no later than in 1.1.4. A film of 24 a second: the cadence checks below, again. The `d` lines are shorter than those quoted below by the wait that is no longer counted.
 - Linux, G90XF: a live screen for several minutes at 2160 lines, then 1080: the picture is as in 1.1.4 (its rows are now worked by kept threads), and the session's shared memory falls a few frames after the change, with no flicker at it.
