@@ -19,7 +19,7 @@
 //! how they are read, and Arabic in its unjoined forms. The names can be
 //! told apart; they cannot be read fluently.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -200,9 +200,43 @@ struct State {
     searching: bool,
     /// The files that were added.
     added: Vec<FontFile>,
-    /// The files that did not have a letter, by the letter's block of 256:
-    /// a file is not read again for the neighbours of a letter it lacks.
-    refused: HashSet<(FontFile, u32)>,
+    /// The files that did not have a letter, with every letter they do
+    /// have: such a file is read again only for a letter it has. (It used
+    /// to be remembered by the letter's block of 256, and a title of rare
+    /// letters from many blocks had each file, of up to 37 MB, read whole
+    /// once for every block.)
+    lacking: HashMap<FontFile, Coverage>,
+    /// How often a file was read.
+    #[cfg(test)]
+    reads: usize,
+}
+
+/// The letters a face has, from U+0100 on: a bit for each, up to the last
+/// one it has (17 kB for a face of Chinese, Japanese and Korean without the
+/// rare characters, 136 kB at the most).
+#[derive(Default)]
+struct Coverage(Vec<u64>);
+
+impl Coverage {
+    fn of(face: &ab_glyph::FontRef<'_>) -> Coverage {
+        let mut bits = Vec::new();
+        for letter in (0x100..=char::MAX as u32).filter_map(char::from_u32) {
+            if has(face, letter) {
+                let at = letter as usize / 64;
+                if bits.len() <= at {
+                    bits.resize(at + 1, 0);
+                }
+                bits[at] |= 1 << (letter as u32 % 64);
+            }
+        }
+        Coverage(bits)
+    }
+
+    fn has(&self, letter: char) -> bool {
+        self.0
+            .get(letter as usize / 64)
+            .is_some_and(|bits| bits & (1 << (letter as u32 % 64)) != 0)
+    }
 }
 
 type Log = Arc<dyn Fn(&str) + Send + Sync>;
@@ -308,7 +342,11 @@ impl SystemFonts {
 
     /// The first file of the system's that has `letter` and can be used.
     fn find(&self, letter: char, beside: &[char]) -> Option<(FontFile, Vec<u8>)> {
-        let block = letter as u32 >> 8;
+        // Before the system is asked: on Linux that runs a program, for
+        // every letter that is still lacking once the files are full.
+        if self.state().added.len() >= MOST_FILES {
+            return None;
+        }
         let cjk = cjk_of(letter, beside, self.finder.user());
         for file in self.finder.candidates(letter, cjk) {
             {
@@ -317,28 +355,32 @@ impl SystemFonts {
                     return None;
                 }
                 // One that was added and lacks the letter, or the letter
-                // would not be lacking; or one that lacked its neighbour.
-                if state.added.contains(&file) || state.refused.contains(&(file.clone(), block)) {
+                // would not be lacking; or one that was read for another
+                // letter and is known not to have this one.
+                if state.added.contains(&file)
+                    || state.lacking.get(&file).is_some_and(|it| !it.has(letter))
+                {
                     continue;
                 }
             }
-            // Whether it has the letter, and whether it has another letter
-            // of the same block that waits beside it.
-            let (mut wanted, mut later) = (false, false);
+            #[cfg(test)]
+            {
+                self.state().reads += 1;
+            }
+            // What it has is kept where it lacks the letter; a file that
+            // cannot be read or used has nothing.
+            let mut lacking = Some(Coverage::default());
             let bytes = read(&file).inspect(|bytes| {
                 if let Ok(face) = ab_glyph::FontRef::try_from_slice_and_index(bytes, file.index) {
-                    wanted = has(&face, letter);
-                    later = beside
-                        .iter()
-                        .any(|c| *c as u32 >> 8 == block && has(&face, *c));
+                    lacking = (!has(&face, letter)).then(|| Coverage::of(&face));
                 }
             });
-            match bytes {
-                Some(bytes) if wanted => return Some((file, bytes)),
-                // Read again when that letter's turn comes.
-                _ if later => {}
-                _ => {
-                    self.state().refused.insert((file, block));
+            match (bytes, lacking) {
+                (Some(bytes), None) => return Some((file, bytes)),
+                (_, lacking) => {
+                    self.state()
+                        .lacking
+                        .insert(file, lacking.unwrap_or_default());
                 }
             }
         }
@@ -918,12 +960,47 @@ pub(crate) mod tests {
         assert!(fonts.added().is_empty());
         assert_eq!(*asked.lock().unwrap(), vec!['α', 'β', 'γ']);
         // The file was read for the first of them only.
+        assert_eq!(fonts.state().reads, 1);
         assert_eq!(
-            fonts.state().refused.iter().cloned().collect::<Vec<_>>(),
-            vec![(latin, 0x03)]
+            fonts.state().lacking.keys().cloned().collect::<Vec<_>>(),
+            vec![latin]
         );
         draw_until_settled(&fonts, || pass(&ctx, "αβγ"));
         assert_eq!(asked.lock().unwrap().len(), 3);
+        // Nor for letters of other blocks that it lacks as well: what it
+        // has was noted at that one reading.
+        draw_until_settled(&fonts, || pass(&ctx, "日本語한글"));
+        assert_eq!(asked.lock().unwrap().len(), 8);
+        assert_eq!(fonts.state().reads, 1);
+    }
+
+    #[test]
+    fn a_file_that_lacked_one_letter_is_read_again_for_a_letter_it_has() {
+        let dir = tempfile::tempdir().unwrap();
+        let greek = FontFile::new(dir.path().join("greek.ttf"));
+        std::fs::write(&greek.path, FIRA).unwrap();
+        let ctx = latin_only();
+        let fonts = install_with(
+            &ctx,
+            Fixed {
+                files: vec![greek.clone()],
+                asked: Arc::default(),
+            },
+            |_: &str| {},
+        );
+        draw_until_settled(&fonts, || pass(&ctx, "日"));
+        assert!(fonts.added().is_empty());
+        assert_eq!(fonts.state().reads, 1);
+        {
+            let state = fonts.state();
+            let has = &state.lacking[&greek];
+            assert!(has.has('α') && has.has('Ж') && !has.has('日') && !has.has('한'));
+            assert!(!has.has(char::MAX));
+        }
+        draw_until_settled(&fonts, || pass(&ctx, "α"));
+        assert_eq!(fonts.added(), vec![greek]);
+        assert_eq!(fonts.state().reads, 2);
+        assert!(shown(&ctx, "α"));
     }
 
     #[test]
@@ -932,11 +1009,12 @@ pub(crate) mod tests {
         let greek = FontFile::new(dir.path().join("greek.ttf"));
         std::fs::write(&greek.path, FIRA).unwrap();
         let ctx = latin_only();
+        let asked = Arc::new(Mutex::new(Vec::new()));
         let fonts = install_with(
             &ctx,
             Fixed {
                 files: vec![greek],
-                asked: Arc::default(),
+                asked: asked.clone(),
             },
             |_: &str| {},
         );
@@ -947,6 +1025,9 @@ pub(crate) mod tests {
         draw_until_settled(&fonts, || pass(&ctx, "α"));
         assert_eq!(fonts.added().len(), MOST_FILES);
         assert!(!shown(&ctx, "α"));
+        // The system is not asked for a file that could not be added.
+        assert!(asked.lock().unwrap().is_empty());
+        assert_eq!(fonts.state().reads, 0);
     }
 
     #[test]

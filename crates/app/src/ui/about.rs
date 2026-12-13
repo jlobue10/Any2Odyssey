@@ -94,15 +94,17 @@ impl AboutState {
                             }
                         }
                         ui.add_space(6.0);
-                        let available = core.update.available().cloned();
+                        // Borrowed, not copied at every frame (the notes are
+                        // part of it); the check is asked for once the row
+                        // has let the release go.
+                        let available = core.update.available();
                         let checking = core.update == UpdateState::Checking;
+                        let mut check_now = false;
                         ui.horizontal_wrapped(|ui| {
                             ui.add_enabled_ui(!checking, |ui| {
-                                if gold_button(ui, "Check now", false, p).clicked() {
-                                    core.check_updates();
-                                }
+                                check_now = gold_button(ui, "Check now", false, p).clicked();
                             });
-                            if let Some(release) = &available {
+                            if let Some(release) = available {
                                 if gold_button(ui, "Open release page", true, p).clicked() {
                                     crate::core::open_release_url(&release.page_url);
                                 }
@@ -119,6 +121,9 @@ impl AboutState {
                                 }
                             }
                         });
+                        if check_now {
+                            core.check_updates();
+                        }
                         let mut automatic = core.prefs.check_updates;
                         if ui
                             .checkbox(&mut automatic, "Check for updates automatically once a day")

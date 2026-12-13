@@ -14,6 +14,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 
 use any2odyssey_core::dibr::{self, DepthMap};
+use any2odyssey_core::resample::{resize_into, Part};
 use any2odyssey_core::slider::{DEPTH, POPOUT};
 use any2odyssey_core::stereo::{self, Layout};
 use any2odyssey_core::theme::Palette;
@@ -706,6 +707,27 @@ fn window_origin(ctx: &egui::Context, scale: f32) -> (i64, i64) {
         .unwrap_or((0, 0))
 }
 
+/// How tall the PREVIEW box of the page is, in points.
+const PREVIEW_HEIGHT: f32 = 260.0;
+
+/// The most rows of a texture that is shown at the picture's own size.
+const WHOLE: u32 = u32::MAX;
+
+/// The size a picture of `size` is uploaded at: no side longer than
+/// `limit` (the GPU's), no more than `most_rows` rows, its shape kept, and
+/// never larger than it is.
+fn shown_size((w, h): (u32, u32), limit: u32, most_rows: u32) -> (u32, u32) {
+    let most_rows = most_rows.min(limit);
+    if w <= limit && h <= most_rows {
+        return (w, h);
+    }
+    let scale = (limit as f32 / w as f32).min(most_rows as f32 / h as f32);
+    (
+        ((w as f32 * scale) as u32).clamp(1, w.max(1)),
+        ((h as f32 * scale) as u32).clamp(1, h.max(1)),
+    )
+}
+
 /// The largest rectangle with `image`'s aspect ratio centred in `area`.
 fn fit_centered(area: Rect, image: egui::Vec2) -> Rect {
     if image.x <= 0.0 || image.y <= 0.0 || area.width() <= 0.0 || area.height() <= 0.0 {
@@ -772,7 +794,7 @@ struct ScalerSeen {
     helper: Option<PathBuf>,
     /// Which state the Odyssey 3D output was in (off, starting, showing,
     /// failed), without what the state carries.
-    stage: std::mem::Discriminant<WeaverStatus>,
+    stage: weaver::WeaverStage,
     probe: crate::scaler::Probe,
 }
 
@@ -793,7 +815,7 @@ impl ScalerSeen {
         &self,
         now: std::time::Instant,
         helper: Option<&Path>,
-        stage: std::mem::Discriminant<WeaverStatus>,
+        stage: weaver::WeaverStage,
     ) -> bool {
         now.saturating_duration_since(self.at) < Self::EVERY
             && self.helper.as_deref() == helper
@@ -811,7 +833,9 @@ pub struct ViewerState {
     shown_path: Option<PathBuf>,
     status: String,
     texture: Option<egui::TextureHandle>,
-    uploaded: u64,
+    /// What `texture` was made of: the document's generation, and the most
+    /// rows it was given (`sync_texture`).
+    uploaded: (u64, u32),
     output_open: bool,
     output_fullscreen: bool,
     /// An image being read, and the one asked for since: it is read next,
@@ -860,6 +884,9 @@ pub struct ViewerState {
     /// Where the depth model runs, as the page says it under *Depth
     /// detail*; nothing until the model has been loaded.
     depth_line: Option<String>,
+    /// Where it ran when that line was last made.
+    #[cfg(not(windows))]
+    depth_seen: Option<crate::depth::RunsOn>,
     /// The desktop's global shortcuts while they are chosen, and what they
     /// last said, for the log.
     #[cfg(target_os = "linux")]
@@ -891,7 +918,7 @@ impl Default for ViewerState {
             shown_path: None,
             status: READY.into(),
             texture: None,
-            uploaded: 0,
+            uploaded: (0, WHOLE),
             output_open: false,
             output_fullscreen: false,
             loading: None,
@@ -917,6 +944,8 @@ impl Default for ViewerState {
             // In memory only: tests and previews write nothing.
             options_file: super::options_file::OptionsFile::default(),
             depth_line: None,
+            #[cfg(not(windows))]
+            depth_seen: None,
             #[cfg(target_os = "linux")]
             shortcuts: None,
             #[cfg(target_os = "linux")]
@@ -1174,7 +1203,7 @@ impl ViewerState {
     #[cfg(target_os = "linux")]
     fn scaler_probe(&mut self) -> &crate::scaler::Probe {
         let now = std::time::Instant::now();
-        let stage = std::mem::discriminant(&self.weaver.status());
+        let stage = self.weaver.stage();
         let helper = self.weaver.helper();
         let stands = self
             .scaler
@@ -1718,7 +1747,7 @@ impl ViewerState {
             return;
         }
         if !self.weaver.is_running() {
-            if matches!(self.weaver.status(), WeaverStatus::Failed(_)) {
+            if self.weaver.stage() == weaver::WeaverStage::Failed {
                 // Started and failed: say why and leave it at that.
                 self.output_open = false;
                 self.stop_live();
@@ -1964,28 +1993,47 @@ impl ViewerState {
         };
     }
 
-    /// Upload the converted image when it changed. Images wider or taller
-    /// than the GPU's texture limit are scaled down for display only.
+    /// Upload the converted image when it changed. The page shows it in the
+    /// PREVIEW box alone, so what is uploaded for the page is no taller
+    /// than that box: at the picture's own size, each step of a slider
+    /// copied and uploaded all of it (66 MB for the pair of a 3840 x 2160
+    /// image) for a picture 260 points high. The output window of another
+    /// format than the Odyssey's and the lens's shows this texture over the
+    /// whole screen, and gets the whole picture for as long as it is open.
+    /// Images wider or taller than the GPU's texture limit are scaled down
+    /// for display only.
     fn sync_texture(&mut self, ctx: &egui::Context) {
-        if self.uploaded == self.document.generation {
+        let most_rows = if self.shows_whole_texture() {
+            WHOLE
+        } else {
+            (PREVIEW_HEIGHT * ctx.pixels_per_point()).ceil().max(1.0) as u32
+        };
+        let wanted = (self.document.generation, most_rows);
+        if self.uploaded == wanted {
             return;
         }
-        self.uploaded = self.document.generation;
+        self.uploaded = wanted;
         let Some(result) = self.document.result() else {
             self.texture = None;
             return;
         };
         let limit = ctx.input(|i| i.max_texture_side).max(1) as u32;
         let (w, h) = result.dimensions();
+        let (shown_w, shown_h) = shown_size((w, h), limit, most_rows);
         let scaled;
-        let shown = if w > limit || h > limit {
-            let scale = (limit as f32 / w as f32).min(limit as f32 / h as f32);
-            scaled = image::imageops::resize(
-                result,
-                ((w as f32 * scale) as u32).max(1),
-                ((h as f32 * scale) as u32).max(1),
-                image::imageops::FilterType::Triangle,
+        let shown = if (shown_w, shown_h) != (w, h) {
+            // The bytes of the image crate's `resize` with the triangle
+            // filter, made over the cores.
+            let mut smaller = RgbaImage::new(shown_w, shown_h);
+            resize_into(
+                &mut smaller,
+                Part::of(result, 0, w),
+                &[0],
+                0,
+                shown_w,
+                shown_h,
             );
+            scaled = smaller;
             &scaled
         } else {
             result
@@ -1995,6 +2043,15 @@ impl ViewerState {
             shown.as_raw(),
         );
         self.texture = Some(ctx.load_texture("viewer-result", image, egui::TextureOptions::LINEAR));
+    }
+
+    /// Whether the output window draws `texture` itself: it is open, and
+    /// shows neither the Odyssey's picture (the weaver's) nor one made for
+    /// the lens (`LensState::texture`).
+    fn shows_whole_texture(&self) -> bool {
+        self.output_open
+            && self.options.output != Output::Odyssey
+            && !(self.options.weaves() || self.shows_pattern())
     }
 
     /// Requests that reach the page from outside its widgets: images handed
@@ -2028,10 +2085,25 @@ impl ViewerState {
         // Where the depth model runs, once it has been loaded: on the page
         // from then on, and in the log whenever it changes (a GPU that
         // fails in the middle of a live screen leaves the processor).
-        if let Some((line, for_log)) = platform::depth_runs_on() {
-            if self.depth_line.as_deref() != Some(line.as_str()) {
-                core.log(&for_log);
-                self.depth_line = Some(line);
+        // The two texts are made when it changes, not at every frame.
+        #[cfg(not(windows))]
+        let asked = {
+            let runs_on = crate::depth::runs_on();
+            let changed = runs_on.is_some() && runs_on != self.depth_seen;
+            if changed {
+                self.depth_seen = runs_on;
+            }
+            changed
+        };
+        // No model runs in the Windows build, and its answer costs nothing.
+        #[cfg(windows)]
+        let asked = true;
+        if asked {
+            if let Some((line, for_log)) = platform::depth_runs_on() {
+                if self.depth_line.as_deref() != Some(line.as_str()) {
+                    core.log(&for_log);
+                    self.depth_line = Some(line);
+                }
             }
         }
         #[cfg(target_os = "linux")]
@@ -2313,7 +2385,7 @@ impl ViewerState {
         self.sync_texture(&ctx);
         ui.add_space(5.0);
         section(ui, "PREVIEW", p, |ui| {
-            let height = 260.0;
+            let height = PREVIEW_HEIGHT;
             let (area, _) =
                 ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::hover());
             match &self.texture {
@@ -3943,6 +4015,69 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_is_uploaded_no_larger_than_what_shows_it() {
+        // As it is, where it fits.
+        assert_eq!(shown_size((400, 200), 2048, WHOLE), (400, 200));
+        assert_eq!(shown_size((400, 200), 2048, 260), (400, 200));
+        // The preview: no taller than its box, the shape kept.
+        assert_eq!(shown_size((7680, 2160), 16384, 260), (924, 260));
+        assert_eq!(shown_size((7680, 2160), 16384, 390), (1386, 390));
+        // The GPU's limit counts for both, and for the rows asked for.
+        assert_eq!(shown_size((7680, 2160), 2048, WHOLE), (2048, 576));
+        assert_eq!(shown_size((20000, 300), 2048, 260), (2048, 30));
+        assert_eq!(shown_size((100, 4000), 2048, 5000), (51, 2048));
+        // Never nothing, and never more than there is.
+        assert_eq!(shown_size((1, 5000), 2048, 260), (1, 260));
+        assert_eq!(shown_size((5000, 1), 2048, 260), (2048, 1));
+    }
+
+    #[test]
+    fn the_page_gets_a_preview_and_the_plain_output_window_the_whole_picture() {
+        let ctx = egui::Context::default();
+        let mut state = ViewerState::default();
+        state.options.output = Output::Sbs;
+        let tall = RgbaImage::from_pixel(8, 1000, image::Rgba([9, 9, 9, 255]));
+        state.document.set_source(tall, state.options).unwrap();
+        let whole = state.document.result().unwrap().dimensions();
+        assert!(whole.1 > PREVIEW_HEIGHT as u32);
+        let size = |state: &ViewerState| state.texture.as_ref().map(|texture| texture.size());
+
+        // The page alone: as tall as its box.
+        let _ = ctx.run(egui::RawInput::default(), |ctx| state.sync_texture(ctx));
+        let [_, rows] = size(&state).unwrap();
+        assert_eq!(rows, PREVIEW_HEIGHT as usize);
+
+        // The window that shows this texture over the screen: all of it,
+        // whichever of the page and the window comes first in a frame.
+        state.toggle_output();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            state.sync_texture(ctx);
+            state.show_output(ctx);
+        });
+        assert!(state.output_open);
+        assert_eq!(size(&state).unwrap(), [whole.0 as usize, whole.1 as usize]);
+
+        // Another picture while it is open is whole too.
+        let other = RgbaImage::from_pixel(8, 800, image::Rgba([9, 9, 9, 255]));
+        state.document.set_source(other, state.options).unwrap();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| state.show_output(ctx));
+        assert_eq!(size(&state).unwrap()[1], 800);
+
+        // Closed again, the large texture is let go.
+        state.toggle_output();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| state.sync_texture(ctx));
+        assert_eq!(size(&state).unwrap()[1], PREVIEW_HEIGHT as usize);
+
+        // The Odyssey's picture is the weaver's and the lens's is made for
+        // the panel: neither has this texture at the picture's size.
+        state.output_open = true;
+        for output in [Output::Odyssey, Output::Lens] {
+            state.options.output = output;
+            assert!(!state.shows_whole_texture(), "{output:?}");
+        }
+    }
+
+    #[test]
     fn the_output_window_waits_for_depth_too_and_closes_when_there_is_none_to_come() {
         let ctx = egui::Context::default();
         let frame = |state: &mut ViewerState| {
@@ -4754,13 +4889,9 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_read_of_the_scaler_stands_for_a_while_and_not_across_a_change_of_the_output() {
-        use std::mem::discriminant;
         use std::time::{Duration, Instant};
-        let starting = discriminant(&WeaverStatus::Starting);
-        let showing = discriminant(&WeaverStatus::On {
-            eyes: None,
-            note: None,
-        });
+        let starting = weaver::WeaverStage::Starting;
+        let showing = weaver::WeaverStage::On;
         // (a second on, so that a moment before it can be named below)
         let at = Instant::now() + Duration::from_secs(1);
         let helper = Path::new("/somewhere/any2odyssey-weaver");
@@ -4781,12 +4912,6 @@ mod tests {
         assert!(!seen.stands(at + ScalerSeen::EVERY, Some(helper), starting));
         // The picture shows: what the helper wrote on the way is read now.
         assert!(!seen.stands(soon, Some(helper), showing));
-        // What the state carries (eyes found, a note) is no change of it.
-        let with_eyes = discriminant(&WeaverStatus::On {
-            eyes: Some(true),
-            note: Some("x".into()),
-        });
-        assert_eq!(showing, with_eyes);
         assert!(!seen.stands(
             soon,
             Some(Path::new("/elsewhere/any2odyssey-weaver")),
