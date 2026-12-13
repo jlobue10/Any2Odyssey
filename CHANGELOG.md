@@ -2,9 +2,9 @@
 
 Any2Odyssey follows [Semantic Versioning](https://semver.org/). Versions continue from Any2Odd 0.7.3, whose own changelog ships with its source archive on [itch.io](https://zhandragon.itch.io/any2odd).
 
-## Unreleased
+## 1.1.5 (2026-12-12)
 
-The corrections of an audit round over 1.1.4 (round 27: performance and security). Nothing here changes how the program is used. None of it was run on the monitor, with the camera, under Wine or on Windows; see `docs/TESTING.md` for what is still to check.
+The corrections of an audit round over 1.1.4 (round 27: performance and security, #250). Nothing here changes how the program is used. The Linux build was installed on the PC with the G90XF, its Wine side made again, and used there with the Odyssey 3D output, where it looked as it should; the list in `docs/TESTING.md` was not gone through item by item, and nothing was run on Windows beyond the workflow's build and tests.
 
 ### Fixed
 
