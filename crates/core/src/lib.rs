@@ -5,6 +5,7 @@
 //! `any2odyssey-windows` crate; the desktop GUI lives in `any2odyssey`.
 
 pub mod about;
+mod bands;
 pub mod capture_color;
 pub mod dibr;
 mod edges;

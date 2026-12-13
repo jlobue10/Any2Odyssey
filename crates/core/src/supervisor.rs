@@ -144,7 +144,7 @@ impl Supervisor {
     /// cannot cure turns conversion off with a message naming the cause.
     pub fn worker_exited(&mut self, exit_code: i32, reason: Option<&str>, now: Instant) -> String {
         let mut what = describe(exit_code);
-        if let Some(reason) = reason.map(str::trim).filter(|r| !r.is_empty()) {
+        if let Some(reason) = reason.map(quoted).filter(|r| !r.is_empty()) {
             what = format!(
                 "{what}. Last renderer status: {}",
                 reason.trim_end_matches('.')
@@ -280,6 +280,29 @@ pub fn classify(code: i32) -> ExitKind {
 pub const CLOSED_AS_NOT_RESPONDING: i32 = 0xCFFF_FFFFu32 as i32;
 
 /// The first sentence of the status line for an exit code, without a period.
+/// The most of the renderer's last status that is quoted, in characters: its
+/// own statuses are a sentence or two.
+const REASON_CHARS: usize = 300;
+
+/// The renderer's last status as it is quoted in a status line and the log.
+/// It is read from a file in the data folder, which any program of this
+/// user can write: up to a megabyte of anything. So no more than
+/// [`REASON_CHARS`] of it, and only what is text (see
+/// [`crate::log::as_text`]); its line breaks stay line breaks.
+fn quoted(reason: &str) -> String {
+    let text: String = reason
+        .chars()
+        .filter_map(|c| {
+            if crate::log::ends_line(c) {
+                Some('\n')
+            } else {
+                crate::log::as_text(c)
+            }
+        })
+        .collect();
+    crate::update::bounded(text.trim(), REASON_CHARS)
+}
+
 fn describe(code: i32) -> String {
     match code {
         CLOSED_AS_NOT_RESPONDING => {
@@ -1231,6 +1254,35 @@ mod tests {
         let mut s = Supervisor::new(false);
         s.start_requested();
         let msg = s.worker_exited(exit_code::RENDERER_ERROR, Some("   "), t0());
+        assert_eq!(
+            msg,
+            "Conversion stopped. Check the USB connection and logs, then turn 3D on again."
+        );
+    }
+
+    #[test]
+    fn the_quoted_status_is_bounded_and_is_text() {
+        // The status file is any program's to write: a megabyte of it is
+        // not a status line.
+        let long = "x".repeat(1 << 20);
+        let mut s = Supervisor::new(false);
+        s.start_requested();
+        let msg = s.worker_exited(exit_code::PREREQUISITES_FAILED, Some(&long), t0());
+        let shown = msg
+            .strip_prefix("A prerequisite check failed. Last renderer status: ")
+            .and_then(|rest| rest.strip_suffix(". Fix the cause and turn 3D on again."))
+            .expect(&msg[..80]);
+        assert_eq!(shown.chars().count(), REASON_CHARS + 1);
+        assert!(shown.ends_with('…'));
+
+        assert_eq!(
+            quoted("  \u{1b}[31mNo camera\u{202e}\u{7}\r\nSecond\u{2028}third\tline.  "),
+            "[31mNo camera\n\nSecond\nthird line."
+        );
+        assert_eq!(quoted("\u{1b}\u{200b} \n"), "");
+        let mut s = Supervisor::new(false);
+        s.start_requested();
+        let msg = s.worker_exited(exit_code::RENDERER_ERROR, Some("\u{1b}\u{200b}"), t0());
         assert_eq!(
             msg,
             "Conversion stopped. Check the USB connection and logs, then turn 3D on again."

@@ -108,7 +108,27 @@ impl Row {
         // the last column is as exact as the first.
         let position = (3 * x + slot as i64) as f64 + 0.5;
         let phase = self.base + position * self.per_subpixel;
-        phase - phase.floor() >= 0.5
+        fraction(phase) >= 0.5
+    }
+}
+
+/// `phase - phase.floor()`, the same value, without the call into the maths
+/// library that `floor` is in a build for any x86-64 processor: this is
+/// asked for every subpixel of the panel, 25 million times for one picture.
+/// Cutting towards zero is one instruction; below zero it lands one above
+/// the floor, which the `+ 1.0` makes up for (the difference to the whole
+/// number is exact either way, so the one rounding is the same one).
+#[inline]
+fn fraction(phase: f64) -> f64 {
+    // Beyond this every value is whole, or not a number.
+    if phase.is_nan() || phase.abs() >= 4_503_599_627_370_496.0 {
+        return phase - phase.floor();
+    }
+    let part = phase - (phase as i64) as f64;
+    if part < 0.0 {
+        part + 1.0
+    } else {
+        part
     }
 }
 
@@ -319,6 +339,46 @@ mod tests {
             offset,
             bgr: false,
         }
+    }
+
+    #[test]
+    fn the_fraction_is_what_floor_gives() {
+        let mut values = vec![
+            0.0,
+            -0.0,
+            0.5,
+            -0.5,
+            1.0,
+            -1.0,
+            -3.0,
+            1e-20,
+            -1e-20,
+            0.499_999_999_999_999_94,
+            -0.500_000_000_000_000_1,
+            123_456.75,
+            -123_456.75,
+            4_503_599_627_370_495.5,
+            -4_503_599_627_370_495.5,
+            4_503_599_627_370_496.0,
+            1e300,
+            -1e300,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        // And what a panel asks: every subpixel of a slanted row.
+        let lens = lens(4.737, 0.21, -7.3);
+        for y in [0i64, 1, 1079, 2159] {
+            let row = Row::new(&lens, y);
+            values.extend((0..3840 * 3).map(|i| row.base + (i as f64 + 0.5) * row.per_subpixel));
+        }
+        for phase in values {
+            let (ours, floor) = (fraction(phase), phase - phase.floor());
+            assert!(
+                ours == floor || (ours.is_nan() && floor.is_nan()),
+                "{phase}: {ours} {floor}"
+            );
+        }
+        assert!(fraction(f64::NAN).is_nan());
     }
 
     /// The eye of each subpixel of row `y`, left to right, as a string.

@@ -205,23 +205,58 @@ impl Drop for Turn {
 /// One log line, newline included. Line breaks inside the message (Windows
 /// error texts end with one, a status may quote several lines) become
 /// [`LINE_BREAK`], so one call is always exactly one line.
+///
+/// A message carries text this program did not write: a window's title, the
+/// renderer's last status, what the system says about an error. So a break
+/// is every character that ends a line for some reader, not only the two a
+/// terminal knows, and characters that are not text are left out: an escape
+/// sequence in a title would otherwise be carried out by the terminal the
+/// log is read in, and a direction mark could show a line as another.
 fn format_line(time: &str, message: &str) -> String {
     let mut line = String::with_capacity(time.len() + message.len() + 2);
     line.push_str(time);
     line.push(' ');
-    let mut parts = message
-        .split(['\n', '\r'])
-        .map(str::trim)
-        .filter(|part| !part.is_empty());
-    if let Some(first) = parts.next() {
-        line.push_str(first);
-    }
-    for part in parts {
-        line.push_str(LINE_BREAK);
-        line.push_str(part);
+    let mut first = true;
+    for part in message.split(ends_line) {
+        let before = line.len();
+        if !first {
+            line.push_str(LINE_BREAK);
+        }
+        let text = line.len();
+        line.extend(part.chars().filter_map(as_text));
+        line.truncate(text + line[text..].trim_end().len());
+        let blank = line.len() - text - line[text..].trim_start().len();
+        line.drain(text..text + blank);
+        if line.len() == text {
+            // Nothing of it was text.
+            line.truncate(before);
+        } else {
+            first = false;
+        }
     }
     line.push('\n');
     line
+}
+
+/// True for every character that ends a line somewhere: line feed, carriage
+/// return, vertical tab, form feed, next line (NEL) and Unicode's line and
+/// paragraph separators.
+pub(crate) fn ends_line(c: char) -> bool {
+    matches!(
+        c,
+        '\n' | '\r' | '\u{000B}' | '\u{000C}' | '\u{0085}' | '\u{2028}' | '\u{2029}'
+    )
+}
+
+/// `c` as it is written into a line of text: a tab as a space, and nothing
+/// for a control character or one that has no width and changes how the
+/// text around it reads (the same set a release's notes are cleared of).
+pub(crate) fn as_text(c: char) -> Option<char> {
+    match c {
+        '\t' => Some(' '),
+        c if c.is_control() || crate::update::is_invisible_formatting(c) => None,
+        c => Some(c),
+    }
 }
 
 /// What a line break inside a logged message is written as.
@@ -665,6 +700,29 @@ mod tests {
             "T first | second | third | fourth\n"
         );
         assert_eq!(format_line("T", "\n"), "T \n");
+        // Whatever ends a line for some reader of the log ends none in it.
+        assert_eq!(
+            format_line("T", "a\u{0085}b\u{2028}c\u{2029}d\u{000B}e\u{000C}f"),
+            "T a | b | c | d | e | f\n"
+        );
+        // What is not text is left out: a terminal's escape and bell, a
+        // direction mark, a character without width. A tab is a space.
+        assert_eq!(
+            format_line(
+                "T",
+                "title \u{1b}[2J\u{7}\u{9b}31m\u{202e}dne\u{200b}\u{feff}\tx\0"
+            ),
+            "T title [2J31mdne x\n"
+        );
+        // A part with nothing left of it is no part.
+        assert_eq!(
+            format_line("T", "one\n\u{1b}\u{200b} \ntwo"),
+            "T one | two\n"
+        );
+        assert_eq!(
+            format_line("T", "h\u{e9}llo \u{4e16}\u{754c}"),
+            "T h\u{e9}llo \u{4e16}\u{754c}\n"
+        );
         let dir = tempfile::tempdir().unwrap();
         let logger = Logger::new(dir.path().join("companion.log"));
         logger.log("one\ntwo");

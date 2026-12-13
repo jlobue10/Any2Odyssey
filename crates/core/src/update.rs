@@ -296,7 +296,7 @@ pub fn parse_latest_release(body: &str) -> Result<Release, ParseError> {
 }
 
 /// The first `max` characters of `text`, with an ellipsis when it was cut.
-fn bounded(text: &str, max: usize) -> String {
+pub(crate) fn bounded(text: &str, max: usize) -> String {
     let mut out: String = text.chars().take(max).collect();
     if text.chars().nth(max).is_some() {
         out.push('…');
@@ -391,7 +391,7 @@ pub fn sanitize_notes(text: &str) -> String {
 /// used in names; they alter one glyph, not how the text around it reads.
 /// The line and paragraph separators and the narrow no-break space are
 /// visible and are mapped in [`sanitize_notes`] rather than listed here.
-fn is_invisible_formatting(c: char) -> bool {
+pub(crate) fn is_invisible_formatting(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'
