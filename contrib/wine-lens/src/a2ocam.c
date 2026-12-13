@@ -788,6 +788,7 @@ struct reader {
     HANDLE arrived; /* set for every frame and when the camera has gone: a synchronous read waits on it */
     UINT32 current;
     BOOL streaming, ticked, quit, flush;
+    BOOL closing; /* the last reference is being released: the camera is not started again */
     BOOL lost;    /* the connection to the bridge has gone: no more frames will come */
     LONG pending; /* samples asked for and not yet delivered; guarded by the lock */
     BYTE *frame; /* the newest frame not yet handed on */
@@ -872,8 +873,15 @@ static IMFSample *reader_take_sample(struct reader *r, LONGLONG *time)
 #endif /* production types and sample handling */
 
 #if !defined(A2O_CAMERA_TEST) || defined(A2O_CAMERA_READER_TEST)
+static void reader_stop(struct reader *r);
+
 static void reader_free(struct reader *r)
 {
+    /* A callback that was still running when the last reference went may have started the camera once
+     * more after reader_Release stopped it. The bridge would then keep a pointer to this reader and
+     * copy the next frame into freed memory, and the camera would stay on with nobody to stop it.
+     * The source and its bridge are alive until the release below. */
+    reader_stop(r);
     CloseHandle(r->thread);
     CloseHandle(r->wake);
     CloseHandle(r->arrived);
@@ -965,6 +973,9 @@ static HRESULT reader_start(struct reader *r)
 {
     const struct format *f = &r->source->formats[r->current];
 
+    /* Not for a reader on its way out: reader_Release has stopped the camera, and a callback that asks
+     * for one more sample meanwhile must not start it again (see reader_free). */
+    if (r->closing) return MF_E_SHUTDOWN;
     if (r->streaming) return S_OK;
     r->have_frame = FALSE;
     bridge_set_frames(r->source->bridge, reader_frame, r);
@@ -1025,6 +1036,11 @@ static ULONG WINAPI reader_Release(IMFSourceReader *iface)
     if (!refs) {
         HANDLE thread = NULL;
 
+        /* First of all, and under the lock like the other flags: from here on nothing starts the
+         * camera for this reader again, whatever a callback still does with it. */
+        EnterCriticalSection(&r->lock);
+        r->closing = TRUE;
+        LeaveCriticalSection(&r->lock);
         reader_stop(r);
         /* reader_free closes the original handle on the reader thread. Hold
          * a separate handle for this wait, and never wait from a callback.

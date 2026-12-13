@@ -15,6 +15,7 @@ typedef int32_t HRESULT;
 #define FALSE 0
 #define S_OK ((HRESULT)0)
 #define MF_E_VIDEO_RECORDING_DEVICE_INVALIDATED ((HRESULT)-1)
+#define MF_E_SHUTDOWN ((HRESULT)-2)
 #define say(...) ((void)0)
 
 typedef void (*frame_fn)(void *, uint64_t, const unsigned char *, uint32_t);
@@ -35,7 +36,7 @@ struct source {
 struct reader {
     struct source *source;
     uint32_t current;
-    BOOL streaming, have_frame;
+    BOOL streaming, closing, have_frame;
     unsigned delivered;
 };
 
@@ -129,6 +130,24 @@ int main(void)
     reader_stop(r);
     free(r);
     assert(bridge.starts == 5 && bridge.stops == 3);
+
+    /* A reader whose last reference is being released does not start the camera again: a callback that
+     * asks for the next sample meanwhile would leave the bridge with a pointer to the freed reader. */
+    r = new_reader(&source);
+    assert(reader_start(r) == S_OK);
+    r->closing = TRUE; /* what reader_Release sets before it stops the camera */
+    reader_stop(r);
+    assert(reader_start(r) == MF_E_SHUTDOWN && !r->streaming);
+    assert(!bridge.on_frame && !bridge.frame_ctx);
+    assert(bridge.starts == 6 && bridge.stops == 4);
+    free(r);
+    deliver_late_frame(&bridge);
+    /* One that never streamed is refused as well, without a word to the bridge. */
+    r = new_reader(&source);
+    r->closing = TRUE;
+    assert(reader_start(r) == MF_E_SHUTDOWN && !r->streaming);
+    assert(!bridge.on_frame && bridge.starts == 6);
+    free(r);
     puts("camera reader lifecycle tests passed");
     return 0;
 }

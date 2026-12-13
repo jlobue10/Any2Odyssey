@@ -90,6 +90,26 @@ class SetupPgrepTests(unittest.TestCase):
                                       text=True, timeout=30)
                 self.assertEqual((done.returncode, done.stdout.strip(), done.stderr), (0, expected, ""))
 
+    # Root, as far as the script can tell: `id -u` answers 0; every other question goes to the real one.
+    AS_ROOT = 'case $1 in -u) echo 0 ;; *) PATH=${PATH#*:} exec id "$@" ;; esac'
+
+    def test_as_root_another_users_data_folder_is_refused_before_anything_is_made(self):
+        # sudo -E, or a set-up run with sudo: HOME is still the user's, and so is the data folder.
+        self.stand_in("id", self.AS_ROOT)
+        (self.root / "data").mkdir()
+        done = self.setup()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("this runs as root", done.stderr)
+        self.assertIn(f"{self.root / 'data'} is another user's", done.stderr)
+        self.assertEqual(list((self.root / "data").iterdir()), [])
+
+    def test_as_root_a_data_folder_still_to_be_made_in_another_users_folder_is_refused(self):
+        self.stand_in("id", self.AS_ROOT)
+        done = self.setup()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn(f"this runs as root, and {self.root} is another user's", done.stderr)
+        self.assertFalse((self.root / "data").exists())
+
     @unittest.skipIf(os.path.exists("/dev/odyssey-lens"), "with the lens board present setup.sh would go on")
     def test_the_pgrep_of_procps_is_accepted(self):
         if subprocess.run(["pgrep", "-u", str(os.getuid()), "-f", "."], capture_output=True).returncode:

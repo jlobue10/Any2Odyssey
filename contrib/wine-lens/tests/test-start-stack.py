@@ -386,6 +386,38 @@ echo "The Function Table (interpreted .pdata section contents)"
         self.assertEqual(added.strip("\r\n").split("\r\n\r\n"), wanted)
         self.assertEqual((self.root / "edid.reg").read_bytes().decode(), imported, "changed after the import")
 
+    # A server that finds none to end says so with its status, as Wine's does.
+    NO_SERVER = "#!/bin/sh\n" + NOTE.format("wineserver") + 'case $1 in -k*) exit 1 ;; esac\nexit 0\n'
+
+    def first_program_at(self):
+        """The clock at the first program of the start proper: the pauses before it, in seconds."""
+        calls = self.calls()
+        if calls[-1][0] == 0:
+            self.skipTest("this shell has a sleep of its own; the stand-in clock did not move")
+        return next(call[0] for call in calls if call[1] == "wine" and call[2].startswith("sc start"))
+
+    def test_a_start_with_no_server_to_end_does_not_wait_for_one_to_leave(self):
+        # The first start after a login: three seconds went by for a server that was not there.
+        self.needs_pgrep()
+        (self.root / "bin/wineserver").write_text(self.NO_SERVER)
+        self.assertEqual(self.first_program_at(), 0)
+
+    def test_a_server_that_was_ended_is_given_its_three_seconds(self):
+        self.assertEqual(self.first_program_at(), 3)
+
+    def test_a_server_of_the_prefix_that_would_not_be_ended_is_waited_for_all_the_same(self):
+        # The server's answer alone is not believed: one of this prefix is among the processes.
+        self.needs_pgrep()
+        (self.root / "bin/wineserver").write_text(self.NO_SERVER)
+        self.stays("wineserver")
+        self.assertEqual(self.first_program_at(), 3)
+
+    def test_a_server_of_another_prefix_is_not_one_to_wait_for(self):
+        self.needs_pgrep()
+        (self.root / "bin/wineserver").write_text(self.NO_SERVER)
+        self.stays("wineserver", prefix="another-prefix")
+        self.assertEqual(self.first_program_at(), 0)
+
     def test_what_a_killed_server_left_behind_is_ended_and_nothing_else(self):
         self.needs_pgrep()
         service = r"C:\Program Files\LeiaSR\Platform\bin\SRService.exe"

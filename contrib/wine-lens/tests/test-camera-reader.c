@@ -171,6 +171,7 @@ struct reader;
 typedef struct {
     struct reader *reader;
     BOOL release_self;
+    BOOL rearm; /* after releasing itself, leave the reader streaming again, as a start in between would */
     BOOL free_running; /* count the calls and return at once, instead of waiting at the gate */
     atomic_int released, calls, errors, flushes;
 } IMFSourceReaderCallback;
@@ -182,13 +183,20 @@ struct reader {
     IMFSourceReaderCallback *callback;
     CRITICAL_SECTION lock;
     HANDLE wake, thread, arrived;
-    BOOL streaming, ticked, quit, flush, lost;
+    BOOL streaming, ticked, quit, flush, closing, lost;
     LONG pending;
     unsigned char *frame;
     BOOL have_frame;
 };
 static struct reader *reader_from_iface(IMFSourceReader *iface) { return (struct reader *)iface; }
-static void reader_stop(struct reader *r) { r->streaming = FALSE; }
+static atomic_int stops; /* stops of a reader that was streaming */
+static void reader_stop(struct reader *r)
+{
+    if (!r->streaming) return;
+    assert(r->closing); /* only reached from the last release and the cleanup here */
+    r->streaming = FALSE;
+    atomic_fetch_add(&stops, 1);
+}
 static void source_Release(IMFMediaSource *iface)
 {
     struct source *s = (struct source *)iface;
@@ -224,6 +232,8 @@ static void callback(IMFSourceReaderCallback *c)
     if (c->free_running) return;
     if (c->release_self) {
         assert(reader_Release(&c->reader->IMFSourceReader_iface) == 0);
+        assert(c->reader->closing && !c->reader->streaming);
+        if (c->rearm) c->reader->streaming = TRUE;
         return;
     }
     assert(!pthread_mutex_lock(&gate_lock));
@@ -429,6 +439,37 @@ static void request_counting(void)
     finish(r, &source, &cb, REQUESTS);
 }
 
+/* The camera is streaming again when the reader's thread comes to free it (a start that slipped in
+ * between the last release's stop and the thread seeing it): the cleanup stops it a second time, so the
+ * bridge is not left with this reader's frame callback. */
+static void rearmed_during_release(void)
+{
+    struct source source = {0};
+    IMFSourceReaderCallback cb = {0};
+    struct reader *r = calloc(1, sizeof *r);
+    assert(r);
+    r->refs = 1;
+    r->source = &source;
+    r->callback = &cb;
+    r->streaming = TRUE;
+    cb.reader = r;
+    cb.release_self = cb.rearm = TRUE;
+    InitializeCriticalSection(&r->lock);
+    assert(reader_launch(r) == S_OK);
+    struct thread *thread = r->thread->object;
+    atomic_store(&stops, 0);
+    EnterCriticalSection(&r->lock);
+    r->have_frame = TRUE;
+    r->pending = 1;
+    SetEvent(r->wake);
+    LeaveCriticalSection(&r->lock);
+    assert(!pthread_join(thread->native, NULL));
+    assert(atomic_load(&stops) == 2); /* the release's, and the cleanup's for the start in between */
+    assert(atomic_load(&source.released) == 1 && atomic_load(&cb.released) == 1);
+    assert(atomic_load(&cb.calls) == 1);
+    assert(atomic_load(&live_handles) == 0);
+}
+
 static void creation_failure(BOOL event_fails)
 {
     struct source source = {0};
@@ -462,6 +503,7 @@ int main(void)
     camera_lost(TRUE);
     request_with_flush_after_loss();
     request_counting();
+    rearmed_during_release();
     for (unsigned i = 0; i < event_count; i++) {
         assert(!pthread_mutex_destroy(&events[i].lock));
         assert(!pthread_cond_destroy(&events[i].changed));
