@@ -130,7 +130,7 @@ class TrackingAnswerTests(unittest.TestCase):
         # Leia's libraries are asked for by name, and the current folder is searched before the ones
         # WINEPATH names: whatever folder Any2Odyssey was started from must not be that folder.
         leia = self.root / "prefix/drive_c/Program Files/LeiaSR/Platform/bin"
-        self.program("bin/wine", 'pwd >"$ROOT/host ran in"\necho "$2" >"$ROOT/frame given"\necho on\n')
+        self.program("bin/wine", 'pwd >"$ROOT/host ran in"\nprintf "%s\\n" "$2" >"$ROOT/frame given"\necho on\n')
         self.assertEqual(self.said("echo on"), ["on"])
         self.assertEqual((self.root / "host ran in").read_text().strip(), str(leia.resolve()))
         # (the frame file still as a whole path, on Wine's drive for the Linux file system)
