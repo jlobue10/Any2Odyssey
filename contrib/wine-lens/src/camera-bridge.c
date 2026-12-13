@@ -379,6 +379,8 @@ int main(int argc, char **argv)
     int listener, one = 1, usable_secret = 0;
     FILE *f;
     const char *secret_file;
+    long port;
+    char *port_end;
 
     /* The secret's file is named by ANY2ODYSSEY_CAMERA_SECRET when the caller has it: /proc/<pid>/cmdline
      * is world-readable while /proc/<pid>/environ belongs to the process owner alone. The third argument
@@ -405,8 +407,18 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    /* A port that is no port is refused, not taken as 0: with an empty or missing port file the bridge was
+     * given "", listened on a port the system picked and stayed, and the tracker, which looks at the port
+     * the set-up wrote, never found a camera, with nothing to say why. */
+    errno = 0;
+    port = strtol(argv[2], &port_end, 10);
+    if (errno || port_end == argv[2] || *port_end || port < 1 || port > 65535) {
+        fprintf(stderr, "%s: '%s' is not a port (1-65535)\n", argv[0], argv[2]);
+        return 2;
+    }
+
     signal(SIGPIPE, SIG_IGN);
-    addr.sin_port = htons(atoi(argv[2]));
+    addr.sin_port = htons((uint16_t)port);
     listener = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
     if (listener < 0 || bind(listener, (struct sockaddr *)&addr, sizeof addr) < 0 || listen(listener, 1) < 0) {

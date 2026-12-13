@@ -37,6 +37,22 @@ case ${1:-} in
     -h | --help) awk 'NR >= 3 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$(readlink -f "$0")"; exit 0 ;;
 esac
 [ $# -eq 1 ] || die "usage: setup.sh <windows-root>"
+# As root by mistake, with the user's home kept (sudo -E, or a set-up run with sudo): everything below
+# would be done as root in a folder that is the user's to write: files copied, programs compiled and a
+# Wine prefix made there, each through whatever links the folder's owner has put in the way. And what
+# root leaves there the user's own Wine then refuses ("is not owned by you"). Looked at where the data
+# folder is, or, while it does not exist yet, at the nearest folder above it that does. Root's own
+# set-up (HOME is root's) goes through as before. (contrib/depth-runtime/setup.sh refuses the same.)
+if [ "$(id -u)" = 0 ]; then
+    there=$DATA
+    while [ ! -d "$there" ] && [ "$there" != / ] && [ -n "$there" ]; do
+        case $there in */*) there=${there%/*} ;; *) there=. ;; esac
+        [ -n "$there" ] || there=/
+    done
+    if [ "$(ls -ldn "$there/." 2>/dev/null | awk 'NR == 1 { print $3 }')" != 0 ]; then
+        die "this runs as root, and $there is another user's: run it as yourself, without sudo"
+    fi
+fi
 WIN=${1%/}
 RUNTIME="$WIN/Program Files/LeiaSR/Platform"
 PROGDATA="$WIN/ProgramData/Simulated Reality"

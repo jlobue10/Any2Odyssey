@@ -2,6 +2,38 @@
 
 Any2Odyssey follows [Semantic Versioning](https://semver.org/). Versions continue from Any2Odd 0.7.3, whose own changelog ships with its source archive on [itch.io](https://zhandragon.itch.io/any2odd).
 
+## Unreleased
+
+The corrections of an audit round over 1.1.4 (round 27: performance and security). Nothing here changes how the program is used. None of it was run on the monitor, with the camera, under Wine or on Windows; see `docs/TESTING.md` for what is still to check.
+
+### Fixed
+
+- **Linux: the stand-in camera no longer leaves the camera bridge a pointer to a reader that has been freed.** A reader whose last reference went while one of its callbacks asked for the next sample started the camera again after it had been stopped; the bridge then copied the next frame into freed memory inside Leia's tracker, and the camera stayed on. A reader on its way out now refuses to start (`MF_E_SHUTDOWN`), and is taken off the bridge once more before it is freed.
+- **Linux: run as root with a user's HOME, the installer and the Wine side's set-up no longer write into that user's data folder.** `install.sh` (and `any2odyssey-setup`) installs the program and the rules and leaves out the depth model, the Wine side and the scaler's switch, saying what to run as yourself; `contrib/wine-lens/setup.sh` refuses, as the depth runtime's set-up already did. The removal has had the same rule since 1.1.3.
+- **Linux: Leia's libraries are loaded from Leia's own folder.** The lens helper and the weaver host ask for them by name, and ran in whatever folder Any2Odyssey was started from, which Windows' search (and Wine's) looks in before the folders `WINEPATH` names. Both now run from Leia's `bin` folder in the Wine prefix.
+- **Linux: on a live screen, the time the depth model took no longer includes the wait behind the picture being drawn.** The map is put where the drawing thread reads it under a lock that thread keeps for a whole picture, and the time was taken after that. A quick model could so look too slow for a picture to wait for its own map, and each picture was drawn with the map of the frame before. The `d` lines of `A2O_LIVE_TIMES` are shorter by the same wait.
+- **The log and the status line take only text from other programs.** Control characters, the other line breaks of Unicode and invisible direction marks in a logged message (a window's title, a system's error text) are taken out, and the conversion's last state is quoted with at most 300 characters.
+- **Windows: a conversion whose engine runs is ended with the engine's Stop also where the first look at its window failed.** It was ended as one still loading its model, and the log said so.
+- **Linux: a desktop that does not answer about global shortcuts is said after ten seconds**, where the box did nothing from then on.
+- **Linux: the camera bridge refuses a port that is no port**, where it listened on one the system picked and the tracker found no camera, with nothing to say why.
+- **Windows: the set-up program stops with advice where its temporary folder has a `[` or `]` in its path**, as `Install.cmd` does.
+- A depth map whose values are finite and too far apart to tell is refused, where the picture came out with black rows.
+
+### Changed
+
+- **A live screen starts no threads for a frame.** Each stage of each frame started and ended threads of its own (some ten to twenty a frame); they are now kept between stages and end ten seconds after the last frame. The tables and the working room of a frame's stages are kept from one frame to the next as well, and so is the depth model's input (at *Finer* and *Finest* it was memory asked from the system and returned for every map).
+- **The viewer's page uploads a picture of the preview's size.** Every step of a slider uploaded the whole converted picture (66 MB for a 4K one) for a box 260 points high; the whole picture is uploaded only while the plain output window shows it.
+- Linux: stopping a live screen no longer waits up to 150 ms for the drawing thread; the frame file gives its memory back when the picture has become smaller (149 MB after 2160 lines and back to 1080); a film between black bars costs the depth thread no division per value of the map; the first start of Leia's stack after a login no longer waits three seconds for a Wine server that was not there, and the eye tracker's start is looked for five times a second.
+- Windows: an HDR desktop's frame is drawn straight into the output's back buffer (one copy of each frame fewer).
+- The search for a system font that has a missing letter no longer asks `fc-match` once its files are full, and no longer reads a file again for a letter it is known to lack.
+- The dependency check runs cargo-deny 0.22.3 (was 0.20.2), and CI now says, as a warning, when cargo-deny or Inno Setup has a newer release than the one the workflows name (`scripts/check-tool-pins.sh`).
+
+### Not changed, and why
+
+- The waits of 6, 8 and 2 seconds in the start of Leia's stack: how much of them is needed has to be measured on the monitor.
+- The camera frame's two copies on the Wine side, the copy of an HDR frame before it is converted, and the lock the viewer's page holds while a picture is converted: each needs a larger change than an audit round's.
+- Inno Setup stays at 6.7.4: version 7 has to be tried on Windows first.
+
 ## 1.1.4 (2026-12-12)
 
 One repair on Windows (#248): the first 3D start after a graphics driver update, and two dependencies in newer versions. Nothing else changes. It was run on the PC with the G90XF; what was not looked at by eye is in `docs/TESTING.md`.

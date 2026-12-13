@@ -177,12 +177,7 @@ pub fn turn_upright(source: Source<'_>, turned: Turned, out: &mut Vec<u8>) -> Op
 /// is light and the cores have other things to do while a picture is live
 /// (the depth model, the eye tracker, the desktop).
 fn threads_for(rows: usize) -> usize {
-    // Asked once: on Linux the answer is put together from the scheduler
-    // and several files of the control groups at every call, and this is
-    // called for each stage of each frame.
-    static CORES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    let cores = *CORES.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
-    threads_on(cores).min(rows.max(1))
+    threads_on(crate::bands::cores()).min(rows.max(1))
 }
 
 /// How many threads work that goes over `rows` rows of a live screen's
@@ -196,18 +191,131 @@ fn threads_on(cores: usize) -> usize {
     (cores / 4).clamp(cores.clamp(1, 2), 6)
 }
 
+/// Tables that depend only on the sizes a stage works between, kept by the
+/// thread that asks for them: the sizes are the same from one frame to the
+/// next, and each table was built again (and its memory asked for again)
+/// for every frame. A few are kept, since one frame is shrunk to more than
+/// one size.
+struct Tables<K, T> {
+    kept: Vec<(K, Vec<T>)>,
+}
+
+impl<K: PartialEq, T> Tables<K, T> {
+    const KEPT: usize = 4;
+
+    const fn new() -> Tables<K, T> {
+        Tables { kept: Vec::new() }
+    }
+
+    /// The table for `key`, taken out: the one kept, or one made by `fill`
+    /// (which is given an empty vector) in the memory of the oldest.
+    fn take(&mut self, key: &K, fill: impl FnOnce(&mut Vec<T>)) -> Vec<T> {
+        if let Some(at) = self.kept.iter().position(|(kept, _)| kept == key) {
+            return self.kept.remove(at).1;
+        }
+        let mut table = if self.kept.len() >= Self::KEPT {
+            self.kept.remove(0).1
+        } else {
+            Vec::new()
+        };
+        table.clear();
+        fill(&mut table);
+        table
+    }
+
+    fn give(&mut self, key: K, table: Vec<T>) {
+        if self.kept.len() >= Self::KEPT {
+            self.kept.remove(0);
+        }
+        self.kept.push((key, table));
+    }
+}
+
+/// Which table: the two scalers read different columns for the same sizes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Columns {
+    /// [`scale_to_rgba`]: output width, source width.
+    Sampled(usize, usize),
+    /// [`shrink_to_rgba`]: output width, source width.
+    Covered(usize, usize),
+}
+
+/// Two sample columns of the source for each output column.
+type ColumnTables = Tables<Columns, (usize, usize)>;
+/// [`DepthAt`]'s columns, by picture width and map width.
+type DepthColumnTables = Tables<(usize, usize), (usize, usize, f32)>;
+
+thread_local! {
+    static COLUMNS: std::cell::RefCell<ColumnTables> =
+        const { std::cell::RefCell::new(Tables::new()) };
+    static DEPTH_COLUMNS: std::cell::RefCell<DepthColumnTables> =
+        const { std::cell::RefCell::new(Tables::new()) };
+    /// The working room of one band, kept by the thread that works bands.
+    static ROOM: std::cell::RefCell<Room> = std::cell::RefCell::new(Room::default());
+}
+
+/// `use_it` with the columns table for `key`, built by `fill` where this
+/// thread does not have it.
+fn with_columns<R>(
+    key: Columns,
+    fill: impl FnOnce(&mut Vec<(usize, usize)>),
+    use_it: impl FnOnce(&[(usize, usize)]) -> R,
+) -> R {
+    let table = COLUMNS.with_borrow_mut(|tables| tables.take(&key, fill));
+    let result = use_it(&table);
+    COLUMNS.with_borrow_mut(|tables| tables.give(key, table));
+    result
+}
+
+/// What a band needs beside its rows, for whichever stage it works.
+#[derive(Default)]
+struct Room {
+    nearness: Vec<f32>,
+    placed: Vec<f32>,
+    edges: crate::edges::Work,
+    sums: Vec<[u32; 3]>,
+}
+
+impl Room {
+    /// The nearness of one row of `width` pixels, where its pixels were
+    /// placed, and the room its edges are refined in: all written before
+    /// they are read, for every row.
+    fn rows(&mut self, width: usize) -> (&mut [f32], &mut [f32], &mut crate::edges::Work) {
+        self.nearness.resize(width, 0.0);
+        self.placed.resize(width, f32::NEG_INFINITY);
+        (&mut self.nearness, &mut self.placed, &mut self.edges)
+    }
+}
+
+/// `work` with this thread's working room. (A band does not start another
+/// band's work; should that ever change, the inner one gets room of its
+/// own.)
+fn with_room<R>(work: impl FnOnce(&mut Room) -> R) -> R {
+    ROOM.with(|room| match room.try_borrow_mut() {
+        Ok(mut room) => work(&mut room),
+        Err(_) => work(&mut Room::default()),
+    })
+}
+
+/// The least of a stage's output that is worth a thread of its own. Below
+/// twice this the whole stage is worked where it is asked for: handing a
+/// band to another thread costs more than a few rows do.
+const BAND_AT_LEAST: usize = 32 * 1024;
+
 /// Run `work(first_row, rows)` over `out` cut into bands of whole rows of
 /// `row_bytes` each, one band per thread.
 fn in_bands(out: &mut [u8], row_bytes: usize, work: impl Fn(usize, &mut [u8]) + Sync) {
     if row_bytes == 0 || out.is_empty() {
         return;
     }
-    in_bands_on(threads_for(out.len() / row_bytes), out, row_bytes, work);
+    let threads = threads_for(out.len() / row_bytes).min((out.len() / BAND_AT_LEAST).max(1));
+    in_bands_on(threads, out, row_bytes, work);
 }
 
-/// [`in_bands`] over a stated number of threads. The calling thread works
-/// the first band itself: one thread fewer to start for every stage of
-/// every frame, and none at all for a single band.
+/// [`in_bands`] over a stated number of threads: the calling thread and
+/// threads that are kept from one stage to the next ([`crate::bands`]), so
+/// that none is started for a stage of a frame, and none is asked for a
+/// single band.
 fn in_bands_on(
     threads: usize,
     out: &mut [u8],
@@ -220,13 +328,19 @@ fn in_bands_on(
         return;
     }
     let band = rows.div_ceil(threads);
-    let (first, rest) = out.split_at_mut((band * row_bytes).min(out.len()));
-    std::thread::scope(|scope| {
-        for (index, part) in rest.chunks_mut(band * row_bytes).enumerate() {
-            let work = &work;
-            scope.spawn(move || work((index + 1) * band, part));
+    // Each band is taken by the one thread that works it.
+    let parts: Vec<std::sync::Mutex<Option<&mut [u8]>>> = out
+        .chunks_mut(band * row_bytes)
+        .map(|part| std::sync::Mutex::new(Some(part)))
+        .collect();
+    crate::bands::run(parts.len(), &|index| {
+        let part = parts[index]
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(part) = part {
+            work(index * band, part);
         }
-        work(0, first);
     });
 }
 
@@ -265,33 +379,36 @@ pub fn scale_to_rgba(source: Source<'_>, out: &mut [u8], width: u32, height: u32
         return true;
     }
     // Two sample columns per output column, at 1/4 and 3/4 of its span.
-    let columns: Vec<(usize, usize)> = (0..w)
-        .map(|x| {
+    let fill = |columns: &mut Vec<(usize, usize)>| {
+        columns.extend((0..w).map(|x| {
             let at = |quarter: usize| (((x * 4 + quarter) * sw) / (w * 4)).min(sw - 1) * 4;
             (at(1), at(3))
-        })
-        .collect();
-    in_bands(out, w * 4, |first_row, band| {
-        for (row, line) in band.chunks_exact_mut(w * 4).enumerate() {
-            let y = first_row + row;
-            let at =
-                |quarter: usize| (((y * 4 + quarter) * sh) / (h * 4)).min(sh - 1) * source.stride;
-            let (top, bottom) = (&source.bytes[at(1)..], &source.bytes[at(3)..]);
-            for (pixel, &(x0, x1)) in line.as_chunks_mut::<4>().0.iter_mut().zip(&columns) {
-                let mean = |c: usize| {
-                    ((top[x0 + c] as u32
-                        + top[x1 + c] as u32
-                        + bottom[x0 + c] as u32
-                        + bottom[x1 + c] as u32
-                        + 2)
-                        / 4) as u8
+        }))
+    };
+    with_columns(Columns::Sampled(w, sw), fill, |columns| {
+        in_bands(out, w * 4, |first_row, band| {
+            for (row, line) in band.chunks_exact_mut(w * 4).enumerate() {
+                let y = first_row + row;
+                let at = |quarter: usize| {
+                    (((y * 4 + quarter) * sh) / (h * 4)).min(sh - 1) * source.stride
                 };
-                pixel[0] = mean(r);
-                pixel[1] = mean(1);
-                pixel[2] = mean(b);
-                pixel[3] = 255;
+                let (top, bottom) = (&source.bytes[at(1)..], &source.bytes[at(3)..]);
+                for (pixel, &(x0, x1)) in line.as_chunks_mut::<4>().0.iter_mut().zip(columns) {
+                    let mean = |c: usize| {
+                        ((top[x0 + c] as u32
+                            + top[x1 + c] as u32
+                            + bottom[x0 + c] as u32
+                            + bottom[x1 + c] as u32
+                            + 2)
+                            / 4) as u8
+                    };
+                    pixel[0] = mean(r);
+                    pixel[1] = mean(1);
+                    pixel[2] = mean(b);
+                    pixel[3] = 255;
+                }
             }
-        }
+        })
     });
     true
 }
@@ -323,35 +440,41 @@ pub fn shrink_to_rgba(source: Source<'_>, out: &mut [u8], width: u32, height: u3
         let first = (at * from / to).min(from - 1);
         (first, ((at + 1) * from / to).clamp(first + 1, from))
     };
-    let columns: Vec<(usize, usize)> = (0..w).map(|x| span(x, sw, w)).collect();
-    in_bands(out, w * 4, |first_row, band| {
-        // One row of sums at a time: red, green and blue of each column.
-        let mut sums = vec![[0u32; 3]; w];
-        for (row, line) in band.chunks_exact_mut(w * 4).enumerate() {
-            let (top, bottom) = span(first_row + row, sh, h);
-            sums.fill([0; 3]);
-            for y in top..bottom {
-                let input = &source.bytes[y * source.stride..];
-                for (sum, &(x0, x1)) in sums.iter_mut().zip(&columns) {
-                    for pixel in input[x0 * 4..x1 * 4].as_chunks::<4>().0 {
-                        sum[0] += pixel[r] as u32;
-                        sum[1] += pixel[1] as u32;
-                        sum[2] += pixel[b] as u32;
+    let fill = |columns: &mut Vec<(usize, usize)>| columns.extend((0..w).map(|x| span(x, sw, w)));
+    with_columns(Columns::Covered(w, sw), fill, |columns| {
+        in_bands(out, w * 4, |first_row, band| {
+            with_room(|room| {
+                // One row of sums at a time: red, green and blue of each
+                // column.
+                let sums = &mut room.sums;
+                sums.resize(w, [0; 3]);
+                for (row, line) in band.chunks_exact_mut(w * 4).enumerate() {
+                    let (top, bottom) = span(first_row + row, sh, h);
+                    sums.fill([0; 3]);
+                    for y in top..bottom {
+                        let input = &source.bytes[y * source.stride..];
+                        for (sum, &(x0, x1)) in sums.iter_mut().zip(columns) {
+                            for pixel in input[x0 * 4..x1 * 4].as_chunks::<4>().0 {
+                                sum[0] += pixel[r] as u32;
+                                sum[1] += pixel[1] as u32;
+                                sum[2] += pixel[b] as u32;
+                            }
+                        }
+                    }
+                    for ((pixel, sum), &(x0, x1)) in line
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(sums.iter())
+                        .zip(columns)
+                    {
+                        let count = ((x1 - x0) * (bottom - top)) as u32;
+                        let mean = |c: usize| ((sum[c] + count / 2) / count) as u8;
+                        *pixel = [mean(0), mean(1), mean(2), 255];
                     }
                 }
-            }
-            for ((pixel, sum), &(x0, x1)) in line
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(&sums)
-                .zip(&columns)
-            {
-                let count = ((x1 - x0) * (bottom - top)) as u32;
-                let mean = |c: usize| ((sum[c] + count / 2) / count) as u8;
-                *pixel = [mean(0), mean(1), mean(2), 255];
-            }
-        }
+            })
+        })
     });
     true
 }
@@ -643,14 +766,18 @@ impl<'a> DepthAt<'a> {
             d.width > 0 && d.height > 0 && d.values.len() == d.width as usize * d.height as usize
         })?;
         let dw = depth.width as usize;
-        let columns = (0..width)
-            .map(|x| {
-                let at =
-                    ((x as f32 + 0.5) * dw as f32 / width as f32 - 0.5).clamp(0.0, (dw - 1) as f32);
-                let left = at.floor() as usize;
-                (left, (left + 1).min(dw - 1), at - left as f32)
+        // The same for every frame until a size changes: kept by this
+        // thread, and given back when this is dropped.
+        let columns = DEPTH_COLUMNS.with_borrow_mut(|tables| {
+            tables.take(&(width, dw), |columns| {
+                columns.extend((0..width).map(|x| {
+                    let at = ((x as f32 + 0.5) * dw as f32 / width as f32 - 0.5)
+                        .clamp(0.0, (dw - 1) as f32);
+                    let left = at.floor() as usize;
+                    (left, (left + 1).min(dw - 1), at - left as f32)
+                }))
             })
-            .collect();
+        });
         Some(DepthAt {
             depth,
             columns,
@@ -695,6 +822,19 @@ impl<'a> DepthAt<'a> {
             let b = lower[l] + (lower[r] - lower[l]) * t;
             *near = a + (b - a) * blend;
         }
+    }
+}
+
+impl Drop for DepthAt<'_> {
+    fn drop(&mut self) {
+        let columns = std::mem::take(&mut self.columns);
+        let key = (columns.len(), self.depth.width as usize);
+        // Not at all if the thread is ending and its tables are gone.
+        let _ = DEPTH_COLUMNS.try_with(|tables| {
+            if let Ok(mut tables) = tables.try_borrow_mut() {
+                tables.give(key, columns);
+            }
+        });
     }
 }
 
@@ -759,16 +899,16 @@ pub fn render_pair(
         return true;
     };
     in_bands(out, w * 8, |first_row, band| {
-        let mut nearness = vec![0.0f32; w];
-        let mut placed = vec![f32::NEG_INFINITY; w];
-        let mut work = crate::edges::Work::default();
-        for (row, line) in band.chunks_exact_mut(w * 8).enumerate() {
-            let y = first_row + row;
-            let pixels = &source[y * w * 4..(y + 1) * w * 4];
-            depth.row_for(y, pixels, params, &mut work, &mut nearness);
-            let (left, right) = line.split_at_mut(w * 4);
-            shift_row(pixels, &nearness, &mut placed, params, width, left, right);
-        }
+        with_room(|room| {
+            let (nearness, placed, edges) = room.rows(w);
+            for (row, line) in band.chunks_exact_mut(w * 8).enumerate() {
+                let y = first_row + row;
+                let pixels = &source[y * w * 4..(y + 1) * w * 4];
+                depth.row_for(y, pixels, params, edges, nearness);
+                let (left, right) = line.split_at_mut(w * 4);
+                shift_row(pixels, nearness, placed, params, width, left, right);
+            }
+        })
     });
     true
 }
@@ -844,25 +984,25 @@ pub fn render_placed(
     let depth = DepthAt::new(depth, w, h);
     let row_bytes = place.view.0 as usize * 8;
     in_bands(&mut canvas[rows], row_bytes, |first_row, band| {
-        let mut nearness = vec![0.0f32; if depth.is_some() { w } else { 0 }];
-        let mut placed = vec![f32::NEG_INFINITY; nearness.len()];
-        let mut work = crate::edges::Work::default();
-        for (row, line) in band.chunks_exact_mut(row_bytes).enumerate() {
-            // The picture's rows run upwards, the view's downwards.
-            let y = h - 1 - (first_row + row);
-            let pixels = &source[y * w * 4..(y + 1) * w * 4];
-            let (left, right) = place.halves(line, w);
-            match &depth {
-                Some(depth) => {
-                    depth.row_for(y, pixels, params, &mut work, &mut nearness);
-                    shift_row(pixels, &nearness, &mut placed, params, width, left, right);
-                }
-                None => {
-                    left.copy_from_slice(pixels);
-                    right.copy_from_slice(pixels);
+        with_room(|room| {
+            let (nearness, placed, edges) = room.rows(if depth.is_some() { w } else { 0 });
+            for (row, line) in band.chunks_exact_mut(row_bytes).enumerate() {
+                // The picture's rows run upwards, the view's downwards.
+                let y = h - 1 - (first_row + row);
+                let pixels = &source[y * w * 4..(y + 1) * w * 4];
+                let (left, right) = place.halves(line, w);
+                match &depth {
+                    Some(depth) => {
+                        depth.row_for(y, pixels, params, edges, nearness);
+                        shift_row(pixels, nearness, placed, params, width, left, right);
+                    }
+                    None => {
+                        left.copy_from_slice(pixels);
+                        right.copy_from_slice(pixels);
+                    }
                 }
             }
-        }
+        })
     });
     true
 }
@@ -1496,6 +1636,129 @@ mod tests {
                     }
                 });
                 assert_eq!(out, expected, "{rows} rows on {threads} threads");
+            }
+        }
+    }
+
+    #[test]
+    fn a_panic_in_a_band_reaches_the_caller_and_the_next_stage_works() {
+        let mut out = vec![0u8; 40 * 3];
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            in_bands_on(4, &mut out, 3, |first_row, _| {
+                if first_row == 20 {
+                    panic!("band at row 20");
+                }
+            });
+        }));
+        assert!(outcome.is_err());
+        in_bands_on(4, &mut out, 3, |_, band| band.fill(7));
+        assert!(out.iter().all(|&b| b == 7));
+    }
+
+    #[test]
+    fn a_small_stage_is_worked_where_it_is_asked_for() {
+        let here = std::thread::current().id();
+        // 100 rows, and less than two threads' worth of bytes.
+        let mut out = vec![0u8; BAND_AT_LEAST * 2 - 100];
+        let row_bytes = out.len() / 100;
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        in_bands(&mut out[..row_bytes * 100], row_bytes, |first_row, band| {
+            calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(std::thread::current().id(), here);
+            assert_eq!((first_row, band.len()), (0, row_bytes * 100));
+        });
+        assert_eq!(calls.into_inner(), 1);
+    }
+
+    #[test]
+    fn kept_tables_are_the_ones_for_their_sizes() {
+        let mut tables: Tables<(usize, usize), usize> = Tables::new();
+        let built = std::cell::Cell::new(0);
+        let table = |tables: &mut Tables<(usize, usize), usize>, key: (usize, usize)| {
+            let table = tables.take(&key, |table| {
+                assert!(
+                    table.is_empty(),
+                    "an old table's values are not left in a new one"
+                );
+                built.set(built.get() + 1);
+                table.extend((0..key.0).map(|i| i * key.1));
+            });
+            assert_eq!(table, (0..key.0).map(|i| i * key.1).collect::<Vec<_>>());
+            tables.give(key, table);
+        };
+        for key in [(3, 2), (5, 7), (3, 2), (5, 7), (3, 3), (3, 2)] {
+            table(&mut tables, key);
+        }
+        assert_eq!(
+            built.get(),
+            3,
+            "one table a size, however often it is asked for"
+        );
+        // More sizes than are kept: the oldest goes, and is built again.
+        for width in 10..10 + Tables::<(usize, usize), usize>::KEPT {
+            table(&mut tables, (width, 1));
+        }
+        table(&mut tables, (3, 2));
+        assert_eq!(built.get(), 3 + Tables::<(usize, usize), usize>::KEPT + 1);
+        assert_eq!(tables.kept.len(), Tables::<(usize, usize), usize>::KEPT);
+    }
+
+    #[test]
+    fn frames_of_changing_sizes_come_out_as_each_would_alone() {
+        // The tables and the working room are kept from one call to the
+        // next; a frame of another size in between must leave nothing of
+        // itself in the next one. Each result is compared with the same
+        // call made on a thread that has never made another.
+        fn frame(w: usize, h: usize) -> Vec<u8> {
+            (0..w * h * 4).map(|i| (i * 31 % 251) as u8).collect()
+        }
+        fn all(sw: usize, sh: usize, w: u32, h: u32) -> Vec<Vec<u8>> {
+            let bytes = frame(sw, sh);
+            let source = Source {
+                bytes: &bytes,
+                width: sw as u32,
+                height: sh as u32,
+                stride: sw * 4,
+                order: PixelOrder::Bgr,
+            };
+            let mut scaled = vec![0u8; (w * h * 4) as usize];
+            assert!(scale_to_rgba(source, &mut scaled, w, h));
+            let mut shrunk = vec![0u8; (w * h * 4) as usize];
+            assert!(shrink_to_rgba(source, &mut shrunk, w, h));
+            let (dw, dh) = (w / 3 + 1, h / 3 + 1);
+            let values: Vec<f32> = (0..dw * dh).map(|i| (i % 17) as f32 / 16.0).collect();
+            let depth = Depth {
+                values: &values,
+                width: dw,
+                height: dh,
+            };
+            let params = Params {
+                edges: true,
+                ..Params::default()
+            };
+            let mut pair = vec![0u8; (w * h * 8) as usize];
+            assert!(render_pair(&scaled, w, h, Some(depth), params, &mut pair));
+            vec![scaled, shrunk, pair]
+        }
+        let sizes = [
+            (640, 360, 200, 120),
+            (500, 300, 97, 61),
+            (640, 360, 320, 180),
+        ];
+        let alone: Vec<_> = sizes
+            .iter()
+            .map(|&(sw, sh, w, h)| {
+                std::thread::spawn(move || all(sw, sh, w, h))
+                    .join()
+                    .unwrap()
+            })
+            .collect();
+        for round in 0..3 {
+            for (&(sw, sh, w, h), alone) in sizes.iter().zip(&alone) {
+                assert!(
+                    all(sw, sh, w, h) == *alone,
+                    "round {round}: {sw}x{sh} to {w}x{h}"
+                );
             }
         }
     }

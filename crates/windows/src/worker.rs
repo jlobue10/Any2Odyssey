@@ -634,7 +634,17 @@ fn run_inner(
                 shutdown(&mut surface, &mut started, Some(exit_code::RENDERER_ERROR));
                 continue;
             }
-            if let Err(e) = overlay.tick(restore_event.is_signaled()) {
+            let ticked = overlay.tick(restore_event.is_signaled());
+            // Before the error is looked at: a tick that fails once the
+            // engine's thread has answered (styles its window did not take,
+            // an output that cannot be kept out of the capture) ends an
+            // engine that runs, and that is ended with its Stop. Only a
+            // tick that succeeded said so, and such a failure at the first
+            // answer was logged as a model still loading.
+            if overlay.answered() {
+                engine_running.set(true);
+            }
+            if let Err(e) = ticked {
                 log(&format!("Overlay error: {e}"));
                 report(&e);
                 shutdown(&mut surface, &mut started, Some(exit_code::RENDERER_ERROR));

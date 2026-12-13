@@ -1,5 +1,6 @@
 //! A flip-model swap chain on a window; the capture pipeline copies each
-//! converted frame into its back buffer and presents immediately.
+//! frame into its back buffer, or draws a converted one there, and presents
+//! immediately.
 
 use windows::core::Interface;
 use windows::Win32::Foundation::HWND;
@@ -110,6 +111,20 @@ impl GpuSurface {
     /// Copy `image` (same size and format as the back buffer) and present.
     pub fn present(&self, image: &ID3D11Texture2D) -> windows::core::Result<()> {
         unsafe { self.context.CopyResource(&self.buffer, image) };
+        unsafe { self.swap_chain.Present(0, self.present_flags()) }.ok()
+    }
+
+    /// The back buffer as a render target, for a frame that is drawn into
+    /// it and shown with [`GpuSurface::present_drawn`]. The view is of
+    /// buffer 0, which in a flip-model swap chain is the back buffer of
+    /// every frame; it must not be bound when the frame is presented.
+    pub fn target(&self) -> &ID3D11RenderTargetView {
+        &self.target
+    }
+
+    /// Present what was drawn into [`GpuSurface::target`], all of it: a
+    /// flip-model back buffer holds an older frame, not the last one.
+    pub fn present_drawn(&self) -> windows::core::Result<()> {
         unsafe { self.swap_chain.Present(0, self.present_flags()) }.ok()
     }
 

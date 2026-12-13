@@ -1969,6 +1969,80 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(ran.read_text(), "stop\n")
         self.assertIn("wineserver -k", log.read_text())
 
+    @unittest.skipUnless(os.geteuid() == 0, "needs root: a data folder that is another user's")
+    def test_root_installs_but_leaves_a_data_folder_that_is_not_roots_alone(self):
+        # Root with a user's HOME (sudo -E): the model, the Wine side and the scaler's switch are made in
+        # the data folder, which is the user's to change, and step 5 runs a whole set-up there. The
+        # removal already left such a Wine side alone; the installation did all three steps as root.
+        prefix = self.root / "prefix"
+        data = Path(self.env["ANY2ODYSSEY_DATA_DIR"])
+        drive = self.windows_drive("mnt/windows", self.block_device("a2ofix", "pci0000:00/nvme0"))
+        (self.system / "dev/odyssey-lens").touch()
+        side, rule = self.scaler_fixture()
+
+        def run(*extra):
+            for path in (self.log, self.setup_log):
+                path.unlink(missing_ok=True)
+            result = self.run_installer("--prefix", str(prefix), "--no-deps", "--yes", "--scaler", *extra)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return result
+
+        def left_out(result, named):
+            self.assertEqual(result.stdout.count(f"skipped: this runs as root, and {named} is not root's alone"),
+                             3, result.stdout)
+            notes = [line for line in result.stdout.splitlines() if line.startswith("note: left out")]
+            self.assertEqual(len(notes), 1, result.stdout)
+            self.assertIn("the depth model, the Odyssey 3D's Wine side, the scaler's switch", notes[0])
+            self.assertIn("without sudo", notes[0])
+            self.assertIsNone(self.setup_ran_with(), "root ran the Wine set-up in the other user's folder")
+            self.assertFalse(self.log.exists(), "root ran the program to fetch the model")
+            self.assertFalse((side / "scaler.on").exists() or rule.exists(), result.stdout)
+            return notes[0]
+
+        # Another user's data folder: the program is installed, the three steps are left out and said.
+        (side / "tools").mkdir(parents=True)
+        (side / "any2odyssey-weaver").touch()
+        for path in (data, side, side / "tools"):
+            os.chown(path, 65534, 65534)
+        note = left_out(run(), data)
+        self.assertIn(shlex.quote(str(prefix / "share/any2odyssey/install.sh")), note)
+        self.assertTrue((prefix / "bin/any2odyssey").is_file())
+        # A dry run says the same, and not what it would run there.
+        result = run("--dry-run")
+        left_out(result, data)
+        self.assertNotIn("--install-depth-model", result.stdout)
+        # The distribution's package (any2odyssey-setup) names itself as what to run.
+        (self.root / "bin").mkdir()
+        shutil.copy(self.archive / "any2odyssey", self.root / "bin/any2odyssey")
+        (self.root / "bin/any2odyssey").chmod(0o755)
+        path = self.env["PATH"]
+        self.env["PATH"] = f"{self.root / 'bin'}:{path}"
+        result = self.run_installer("--packaged", "--no-deps", "--no-udev", "--yes", "--scaler")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Run any2odyssey-setup as the account", left_out(result, data))
+        self.env["PATH"] = path
+        # A data folder that does not exist yet, below a folder that is another user's.
+        theirs = self.root / "theirs"
+        theirs.mkdir()
+        os.chown(theirs, 65534, 65534)
+        self.env["ANY2ODYSSEY_DATA_DIR"] = str(theirs / "share/any2odyssey")
+        side = theirs / "share/any2odyssey/wine-lens"
+        left_out(run(), theirs)
+        self.assertFalse((theirs / "share").exists())
+        # Root's own data folder reached through a link in such a folder: what the link names can change.
+        (theirs / "data").symlink_to(data)
+        os.chown(data, 0, 0)
+        self.env["ANY2ODYSSEY_DATA_DIR"] = str(theirs / "data")
+        side = data / "wine-lens"
+        for path in (side, side / "tools"):
+            os.chown(path, 0, 0)
+        result = run()
+        self.assertNotIn("left out", result.stdout)
+        # ... taken by its own path, which is root's alone, so root's own set-up is done as it always was.
+        self.assertEqual(self.setup_ran_with(), [str(drive)])
+        self.assertIn("--install-depth-model", self.log.read_text())
+        self.assertTrue((side / "scaler.on").is_file() and rule.is_file(), result.stdout)
+
     def test_nothing_installed_can_be_written_by_others_whatever_the_umask(self):
         # With umask 000 the menu entry and the Wine setup, which are run as the user later, were
         # writable by everybody (the program itself, the icon and the documents never were).

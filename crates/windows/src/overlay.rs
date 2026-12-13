@@ -48,6 +48,9 @@ pub struct OverlayController {
     /// window exists.
     restore_pending: bool,
     configured: bool,
+    /// The engine's thread has answered once: its model is loaded and it
+    /// draws, whatever became of the window's styles afterwards.
+    answered: bool,
     pub log: Box<dyn Fn(&str)>,
 }
 
@@ -71,6 +74,7 @@ impl OverlayController {
             verify_taskbar_at: None,
             restore_pending: false,
             configured: false,
+            answered: false,
             log,
         }
     }
@@ -79,6 +83,15 @@ impl OverlayController {
     /// has its input-safe styles: the model is loaded and the engine draws.
     pub fn attached(&self) -> bool {
         self.configured && self.output.is_some_and(win::is_window)
+    }
+
+    /// The engine's thread has answered at some tick: the engine has loaded
+    /// its model and runs. True from then on, also where that tick or a
+    /// later one failed (styles the window did not take, an output that
+    /// could not be kept out of the capture), so that the engine is then
+    /// ended with its Stop.
+    pub fn answered(&self) -> bool {
+        self.answered
     }
 
     /// Desktop capture may run only once the output is excluded from capture;
@@ -123,6 +136,7 @@ impl OverlayController {
         if !self.configured && !win::answers(output, ANSWER_WAIT) {
             return Ok(());
         }
+        self.answered = true;
         let old = win::ex_style(output);
         let next = desired_overlay_ex_style(old);
         let changed = old != next;
@@ -476,7 +490,7 @@ mod tests {
                     "five ticks took {:?}: they waited for the busy thread",
                     began.elapsed()
                 );
-                assert!(!controller.attached());
+                assert!(!controller.attached() && !controller.answered());
                 assert_eq!(win::ex_style(output), styles, "changed before it answered");
 
                 loaded.store(true, Ordering::Release);
@@ -489,6 +503,7 @@ mod tests {
                     controller.attached(),
                     "not attached once the thread answered"
                 );
+                assert!(controller.answered());
                 assert_eq!(
                     win::ex_style(output) & INPUT_SAFE_EX_STYLES,
                     INPUT_SAFE_EX_STYLES

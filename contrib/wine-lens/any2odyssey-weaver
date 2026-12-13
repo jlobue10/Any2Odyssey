@@ -104,6 +104,13 @@ elif [ "${2:-}" = overlay ]; then
 fi
 # The host is not exec'ed: there is leaving to do after it. It gets this script's input, so it still
 # leaves when Any2Odyssey closes it.
+# It runs from Leia's own folder, not from wherever Any2Odyssey was started: the host asks for Leia's
+# libraries by name, and Windows' search (Wine's too) looks in the current folder before the ones WINEPATH
+# names. A SimulatedRealityCore.dll in a folder somebody else filled would have been loaded in place of
+# Leia's. Everything named above is a whole path, the frame file too. (A2O_WEAVER_STATS, for measuring,
+# has to name a whole path as well.)
+cd "$WINEPREFIX/drive_c/Program Files/LeiaSR/Platform/bin" 2>/dev/null ||
+    { echo "error: Leia's runtime is not in the Wine prefix (run contrib/wine-lens/setup.sh)"; exit 1; }
 # shellcheck disable=SC2086  # PLACE is four numbers
 WINEDEBUG=-all WINEPATH='C:\Program Files\LeiaSR\Platform\bin' \
     wine "$T/build/any2odyssey-weaver.exe" "Z:$(printf %s "$FRAME" | tr / '\\')" $PLACE ${2:+"$2"} 2>/dev/null 8>&- 7>&-

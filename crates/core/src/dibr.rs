@@ -57,6 +57,12 @@ impl DepthMap {
                 (lo.min(v), hi.max(v))
             });
         let span = max - min;
+        // Finite values far enough apart (the two ends of what an `f32`
+        // holds) have no finite span, and dividing by it would fill the map
+        // with values that are not numbers.
+        if !span.is_finite() {
+            return Err(DibrError::NotFinite);
+        }
         let values = if span > f32::EPSILON {
             raw.into_iter().map(|v| (v - min) / span).collect()
         } else {
@@ -245,8 +251,7 @@ pub(crate) fn threads_for(width: usize, height: usize) -> usize {
     if width.saturating_mul(height) < 1 << 16 {
         return 1;
     }
-    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    (cores / 2).clamp(1, 8).min(height)
+    (crate::bands::cores() / 2).clamp(1, 8).min(height)
 }
 
 /// [`synthesize`] on `threads` threads. Every row is rendered by itself, so
@@ -442,6 +447,14 @@ mod tests {
             Err(DibrError::NotFinite)
         );
         assert_eq!(DepthMap::normalized(0, 2, vec![]), Err(DibrError::Empty));
+        // Finite values with no finite span between them: refused, where
+        // the division would have made every value of the map not a number.
+        assert_eq!(
+            DepthMap::normalized(3, 1, vec![-f32::MAX, 0.0, f32::MAX]),
+            Err(DibrError::NotFinite)
+        );
+        let wide = DepthMap::normalized(2, 1, vec![-f32::MAX / 2.0, f32::MAX / 2.0]).unwrap();
+        assert_eq!([wide.get(0, 0), wide.get(1, 0)], [0.0, 1.0]);
     }
 
     #[test]

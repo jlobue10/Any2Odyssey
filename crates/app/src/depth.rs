@@ -13,7 +13,7 @@ use any2odyssey_core::paths;
 use image::RgbaImage;
 use ort::environment::Environment;
 use ort::session::Session;
-use ort::value::Tensor;
+use ort::value::TensorRef;
 
 /// File name of the model in a models folder.
 pub const MODEL_FILE: &str = "depth-anything-v2-small.onnx";
@@ -377,19 +377,43 @@ pub fn model_size(width: u32, height: u32, long_side: u32) -> (u32, u32) {
     (side(width), side(height))
 }
 
+/// A colour as the model wants it, for each of the 256 there are and each
+/// of the three channels. Made once: it was made anew for every map.
+fn wanted_colours() -> &'static [[f32; 256]; 3] {
+    static WANTED: std::sync::OnceLock<[[f32; 256]; 3]> = std::sync::OnceLock::new();
+    WANTED.get_or_init(|| {
+        std::array::from_fn(|channel| {
+            std::array::from_fn(|colour| (colour as f32 / 255.0 - MEAN[channel]) / STD[channel])
+        })
+    })
+}
+
 /// `image` as the model's input: planar RGB, normalized, at `width` x `height`.
+#[cfg(test)]
 fn planar_input(image: &RgbaImage, width: u32, height: u32) -> Vec<f32> {
+    let mut data = Vec::new();
+    planar_input_into(image, width, height, &mut data);
+    data
+}
+
+/// [`planar_input`] into `data`, which is made the size of the three
+/// planes and keeps its room from one map to the next. Every number of it
+/// is written here, so what it held before does not matter.
+///
+/// It was a new `Vec` for every map. The allocator is told to take
+/// anything of 4 MiB and more straight from the system (`main`), and the
+/// planes of a 3840 x 2160 screen are 7.0 MB at *Finer* and 10.9 MB at
+/// *Finest*: each map there began by mapping that much, touching every
+/// page of it for the first time and giving it back after the run.
+fn planar_input_into(image: &RgbaImage, width: u32, height: u32, data: &mut Vec<f32>) {
     let plane = width as usize * height as usize;
-    let mut data = vec![0.0f32; plane * 3];
-    // A colour as the model wants it, for each of the 256 there are.
-    let wanted: [[f32; 256]; 3] = std::array::from_fn(|channel| {
-        std::array::from_fn(|colour| (colour as f32 / 255.0 - MEAN[channel]) / STD[channel])
-    });
+    data.resize(plane * 3, 0.0);
+    let wanted = wanted_colours();
     // A live screen's frames come at the model's size already, or at twice
     // it (`live::model_input_size`): those are halved here.
     if image.dimensions() == (width * 2, height * 2) && plane > 0 {
-        halved_planes(image, width as usize, height as usize, &wanted, &mut data);
-        return data;
+        halved_planes(image, width as usize, height as usize, wanted, data);
+        return;
     }
     let resized = if image.dimensions() == (width, height) {
         std::borrow::Cow::Borrowed(image)
@@ -406,7 +430,6 @@ fn planar_input(image: &RgbaImage, width: u32, height: u32) -> Vec<f32> {
             data[channel * plane + index] = wanted[channel][pixel.0[channel] as usize];
         }
     }
-    data
 }
 
 /// `image`, which is twice `width` x `height`, halved into the three
@@ -1099,14 +1122,20 @@ impl RawDepth {
         if top + bottom + left + right == 0 || top + bottom >= h || left + right >= w {
             return;
         }
-        let inside =
-            |x: usize, y: usize| (top..h - bottom).contains(&y) && (left..w - right).contains(&x);
         let far = (top..h - bottom)
             .flat_map(|y| &self.values[y * w + left..(y + 1) * w - right])
             .fold(f32::INFINITY, |far, &v| far.min(v));
-        for (index, value) in self.values.iter_mut().enumerate() {
-            if !inside(index % w, index / w) {
-                *value = far;
+        // Row by row: whole rows above and below, the two ends of the rows
+        // between. It asked of every number of the map whether it lay
+        // inside, with a division for its row and one for its column:
+        // 909,636 of each for every map of a film between bars at *Finest*,
+        // on the depth thread, before the map was to be seen.
+        for (y, row) in self.values.chunks_exact_mut(w).enumerate() {
+            if y < top || y >= h - bottom {
+                row.fill(far);
+            } else {
+                row[..left].fill(far);
+                row[w - right..].fill(far);
             }
         }
     }
@@ -1350,6 +1379,9 @@ pub struct Estimator {
     last_pixels: u64,
     /// The runtime takes the request to give room back (`GIVE_BACK`).
     gives_back: bool,
+    /// The model's input, kept from one map to the next
+    /// ([`planar_input_into`]). It goes with the model when that is let go.
+    planes: Vec<f32>,
 }
 
 /// The one model, shared by still images and live sessions.
@@ -1663,6 +1695,7 @@ impl Estimator {
             runs_on,
             last_pixels: 0,
             gives_back: true,
+            planes: Vec::new(),
         })
     }
 
@@ -1691,7 +1724,7 @@ impl Estimator {
                 one_at_a_time(move || open_fast_session(&model, &input, (w, h))),
             );
             if let Some(session) = fast {
-                match run(session, &self.input, image, (w, h), None) {
+                match run(session, &self.input, image, (w, h), None, &mut self.planes) {
                     Ok(map) => {
                         // The CUDA provider's session made the maps until
                         // this one and keeps the room of its last (below),
@@ -1704,8 +1737,14 @@ impl Estimator {
                         // room back, lets go of it; once, for a picture of
                         // the size it has the room for.
                         if self.gives_back && self.last_pixels == u64::from(w) * u64::from(h) {
-                            let _ =
-                                run(&mut self.session, &self.input, image, (w, h), Some("gpu:0"));
+                            let _ = run(
+                                &mut self.session,
+                                &self.input,
+                                image,
+                                (w, h),
+                                Some("gpu:0"),
+                                &mut self.planes,
+                            );
                         }
                         self.last_pixels = 0;
                         self.tell();
@@ -1731,6 +1770,8 @@ impl Estimator {
         let input = self.input.clone();
         let model = self.model.clone();
         let not_taken = std::cell::Cell::new(false);
+        // Lent to the runs below, which may be two, and taken back after.
+        let planes = std::cell::RefCell::new(std::mem::take(&mut self.planes));
         let map = run_or_fall_back(
             &mut self.session,
             &mut self.runs_on,
@@ -1740,13 +1781,14 @@ impl Estimator {
                     RunsOn::Processor { .. } => "cpu:0",
                     _ => "gpu:0",
                 });
-                match run(session, &input, image, (w, h), room) {
+                let planes = &mut *planes.borrow_mut();
+                match run(session, &input, image, (w, h), room, planes) {
                     // A runtime built without that kind of room refuses the
                     // request before it runs anything. The map matters
                     // more: it is made without the request, and when that
                     // works the request is not made again.
                     Err(_) if room.is_some() => {
-                        let map = run(session, &input, image, (w, h), None);
+                        let map = run(session, &input, image, (w, h), None, planes);
                         not_taken.set(map.is_ok());
                         map
                     }
@@ -1757,6 +1799,11 @@ impl Estimator {
         );
         if not_taken.get() {
             self.gives_back = false;
+        }
+        // A still image is not followed by another: its planes, which may
+        // be the largest there are, are not kept for one.
+        if purpose != Purpose::Still {
+            self.planes = planes.into_inner();
         }
         self.tell();
         map
@@ -1794,12 +1841,13 @@ fn run(
     image: &RgbaImage,
     (w, h): (u32, u32),
     give_back: Option<&str>,
+    planes: &mut Vec<f32>,
 ) -> Result<RawDepth, String> {
-    let tensor = Tensor::from_array((
-        [1usize, 3, h as usize, w as usize],
-        planar_input(image, w, h),
-    ))
-    .map_err(|e| format!("Could not prepare the image for the depth model: {e}"))?;
+    planar_input_into(image, w, h, planes);
+    // The runtime reads the planes where they are: it is not given a copy
+    // of them, nor a `Vec` to free.
+    let tensor = TensorRef::from_array_view(([1usize, 3, h as usize, w as usize], &planes[..]))
+        .map_err(|e| format!("Could not prepare the image for the depth model: {e}"))?;
     let failed = |e: &dyn std::fmt::Display| {
         format!("The depth model failed: {}", without_trace(&e.to_string()))
     };
@@ -2775,6 +2823,76 @@ mod tests {
             let mut map = RawDepth::new(4, 5, said.clone()).unwrap();
             map.far_at_the_edges(edges.0, edges.1, edges.2, edges.3);
             assert_eq!(map.values(), said, "{edges:?}");
+        }
+    }
+
+    #[test]
+    fn the_edges_are_put_far_row_by_row_as_they_were_number_by_number() {
+        // What the function did before it went row by row.
+        let before = |said: &[f32], (w, h): (usize, usize), edges: (u32, u32, u32, u32)| {
+            let (top, bottom) = (edges.0 as usize, edges.1 as usize);
+            let (left, right) = (edges.2 as usize, edges.3 as usize);
+            let mut values = said.to_vec();
+            if top + bottom + left + right == 0 || top + bottom >= h || left + right >= w {
+                return values;
+            }
+            let inside = |x: usize, y: usize| {
+                (top..h - bottom).contains(&y) && (left..w - right).contains(&x)
+            };
+            let far = (top..h - bottom)
+                .flat_map(|y| &said[y * w + left..(y + 1) * w - right])
+                .fold(f32::INFINITY, |far, &v| far.min(v));
+            for (index, value) in values.iter_mut().enumerate() {
+                if !inside(index % w, index / w) {
+                    *value = far;
+                }
+            }
+            values
+        };
+        for (w, h) in [(1usize, 1usize), (7, 5), (5, 7), (16, 9)] {
+            let said: Vec<f32> = (0..w * h).map(|i| ((i * 37 + 11) % 23) as f32).collect();
+            for top in 0..=h as u32 {
+                for bottom in 0..=2 {
+                    for left in 0..=w as u32 {
+                        for right in 0..=2 {
+                            let edges = (top, bottom, left, right);
+                            let mut map = RawDepth::new(w as u32, h as u32, said.clone()).unwrap();
+                            map.far_at_the_edges(top, bottom, left, right);
+                            assert_eq!(
+                                map.values(),
+                                before(&said, (w, h), edges),
+                                "{w} x {h}, {edges:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_planes_kept_from_the_map_before_hold_nothing_of_it() {
+        let frame = |w: u32, h: u32, seed: u32| {
+            RgbaImage::from_fn(w, h, |x, y| {
+                let v = x * 7 + y * 13 + seed;
+                image::Rgba([v as u8, (v / 3) as u8, (v / 5) as u8, 255])
+            })
+        };
+        // A larger map first, then smaller ones by each of the three ways
+        // in: at the model's size, at twice it, and at any other size.
+        let mut kept = Vec::new();
+        planar_input_into(&frame(56, 28, 1), 56, 28, &mut kept);
+        assert_eq!(kept.len(), 56 * 28 * 3);
+        let room = kept.capacity();
+        for (image, w, h) in [
+            (frame(28, 14, 2), 28, 14),
+            (frame(56, 28, 3), 28, 14),
+            (frame(40, 30, 4), 28, 14),
+            (frame(56, 28, 5), 56, 28),
+        ] {
+            planar_input_into(&image, w, h, &mut kept);
+            assert!(kept == planar_input(&image, w, h), "{w} x {h}");
+            assert_eq!(kept.capacity(), room, "the room is kept, not made anew");
         }
     }
 

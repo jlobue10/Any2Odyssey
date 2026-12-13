@@ -72,11 +72,13 @@ start)
             flock 9
             (setsid sh -c 'timeout 25 wine sc start "SR Eye Tracker" 9>&-; :' >/dev/null 2>&1 </dev/null &)
         } 9>"$STARTING"
+        # (looked for five times a second, for the same twenty seconds as when it was once a second: the
+        # picture is not started before this has answered, and waited half a second longer on average)
         i=0
         until tracker_running; do
             i=$((i + 1))
-            [ $i -gt 20 ] && { echo "error: Leia's eye tracker did not start"; exit 1; }
-            sleep 1
+            [ $i -gt 100 ] && { echo "error: Leia's eye tracker did not start"; exit 1; }
+            sleep 0.2
         done
     fi
     echo on

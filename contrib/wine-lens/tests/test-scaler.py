@@ -233,6 +233,7 @@ class WeaverScalerTests(unittest.TestCase):
         self.root = Path(self.directory.name)
         for name in ("build", "tools", "bin"):
             (self.root / name).mkdir()
+        (self.root / "prefix/drive_c/Program Files/LeiaSR/Platform/bin").mkdir(parents=True)  # the host runs from there
         shutil.copy(HERE / "any2odyssey-weaver", self.root / "any2odyssey-weaver")
         (self.root / "any2odyssey-weaver").chmod(0o755)
         (self.root / "build/any2odyssey-weaver.exe").touch()

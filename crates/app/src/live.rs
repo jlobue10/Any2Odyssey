@@ -74,7 +74,10 @@ fn next_turn(due: Instant, began: Instant) -> Instant {
 ///   render loop then and was in the output's hands then, drawn with a
 ///   depth map made from the frame `depth of` (0: none yet).
 /// - `d <frame> <begun> <done>`: the depth map of frame `frame`, from when
-///   the depth thread took the frame until the map was there to draw with.
+///   the depth thread took the frame until the model had answered. (Until
+///   audit round 27 the second time was taken once the map was put where
+///   the render thread reads it, behind a picture that thread was making:
+///   times written before then are longer by that wait.)
 /// - `w <frame> <from> <until> <how>`: what the picture of a new frame
 ///   did about the frame's own map (`Answered`): 1 waited and got it, 2
 ///   waited and it did not come in time, 3 did not wait because the maps
@@ -921,12 +924,31 @@ impl Live {
     }
 }
 
+impl Shared {
+    /// Tell the threads to stop, and wake them where they wait.
+    ///
+    /// The render thread waits for a frame, or for a frame's own map. It
+    /// was not woken, and looked at `stop` only when that wait had run
+    /// out: up to 150 ms on a screen that does not change, spent by
+    /// whoever drops the [`Live`] and waits for the thread.
+    fn end(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.model_wanted.notify_all();
+        if let Some(frames) = lock(&self.frames).as_ref() {
+            frames.look_again();
+        }
+        // Under the lock the waiting is done under: a thread that has just
+        // looked at `stop` is then already waiting, and hears this.
+        let _answered = lock(&self.answered);
+        self.map_answered.notify_all();
+    }
+}
+
 impl Drop for Live {
     fn drop(&mut self) {
-        self.shared.stop.store(true, Ordering::Relaxed);
-        self.shared.model_wanted.notify_all();
+        self.shared.end();
         for thread in self.threads.drain(..) {
-            // The render thread wakes within its frame wait. The depth
+            // The render thread wakes at once (above). The depth
             // thread may be inside the model for a while on a slow machine;
             // it is left to finish by itself rather than waited for here.
             if thread.thread().name() == Some("live-render") {
@@ -1007,6 +1029,10 @@ fn render_loop(frames: &Frames, shared: &Shared) {
         let patience = Duration::from_millis(150);
         let mut taken_at = None;
         let taken = frames.with_fresh(seen, arrived, FRAME_TIME, patience, |slot| {
+            // Woken to stop (`Live::drop`): no picture more.
+            if shared.stop.load(Ordering::Relaxed) {
+                return None;
+            }
             arrived = slot.arrived();
             taken_at = times::wanted().then(Instant::now);
             let (found, sink) = shared.find(slot.serial);
@@ -1428,9 +1454,23 @@ fn black_bars(frame: &RgbaImage) -> (u32, u32, u32, u32) {
         as_found => as_found,
     };
     let (top, bottom) = bars(top, bottom, h);
-    let column = |x: usize| (top..h - bottom).all(|y| black(&pixels[y * w + x]));
-    let left = (0..w).take_while(|&x| column(x)).count();
-    let right = (0..w).rev().take_while(|&x| column(x)).count();
+    // The columns that are black in every row between the bars, counted
+    // row by row: each row is read from its two ends, and no further in
+    // than the rows before it were black. It was column by column, each
+    // from top to bottom: a step of a whole row from one pixel to the
+    // next, for as many columns as a scene with a dark edge has.
+    let (mut left, mut right) = (w, w);
+    for row in pixels[top * w..(h - bottom) * w].chunks_exact(w) {
+        left = row[..left].iter().position(|p| !black(p)).unwrap_or(left);
+        let from = w - right;
+        right = row[from..]
+            .iter()
+            .rposition(|p| !black(p))
+            .map_or(right, |at| right - 1 - at);
+        if left == 0 && right == 0 {
+            break;
+        }
+    }
     let (left, right) = bars(left, right, w);
     (top as u32, bottom as u32, left as u32, right as u32)
 }
@@ -1499,8 +1539,15 @@ fn depth_loop_with(
         let asked = Instant::now();
         // Whoever holds a picture back for this frame's map is told that
         // the model has answered, with a map or without.
-        let answer = |serial: u64| {
-            lock(&shared.answered).note(serial, asked.elapsed());
+        // `took` is the time to the model's answer and not to the moment
+        // the map could be put where the render thread reads it: that
+        // thread keeps the maps' lock for the whole of a picture it makes,
+        // and the wait behind it was counted as the model's own time. A
+        // quick model then never looked quick enough to be waited for
+        // (`Answered::worth_waiting`), for no picture waited, and so each
+        // map came while a picture was being made.
+        let answer = |serial: u64, took: Duration| {
+            lock(&shared.answered).note(serial, took);
             shared.map_answered.notify_all();
         };
         let estimated = match RgbaImage::from_raw(width, height, std::mem::take(&mut pixels)) {
@@ -1519,6 +1566,9 @@ fn depth_loop_with(
             }
             None => Err("the frame for the depth model is incomplete".into()),
         };
+        // Taken here, before the maps' lock is asked for (see `answer`).
+        let took = asked.elapsed();
+        let answered_at = begun.map(|_| Instant::now());
         if shared.stop.load(Ordering::Relaxed) {
             return;
         }
@@ -1540,13 +1590,13 @@ fn depth_loop_with(
                     }
                 }
                 if begun.is_some() {
-                    times::note('d', serial, &[begun, Some(Instant::now())], None);
+                    times::note('d', serial, &[begun, answered_at], None);
                 }
                 // Free for the next frame only now that the answer is
                 // there to be seen: the render thread would otherwise send
                 // the same frame once more.
                 lock(&shared.for_model).busy = false;
-                answer(serial);
+                answer(serial, took);
                 // The render loop is told, and does not wait for the
                 // screen's next frame to draw with this map and to give
                 // the model its next frame. It did wait. A film's frame
@@ -1578,7 +1628,7 @@ fn depth_loop_with(
                 // inference is failing. Recovery starts a fresh smoother too.
                 lock(&shared.depth).forget();
                 lock(&shared.for_model).busy = false;
-                answer(serial);
+                answer(serial, took);
                 {
                     let mut stats = lock(&shared.stats);
                     stats.depth_rate = 0.0;
@@ -3609,6 +3659,147 @@ mod tests {
         answered.note(3, ms(35));
         assert_eq!(answered.worth_waiting(film, Duration::ZERO), None);
         assert_eq!(answered.serial, 3);
+    }
+
+    #[test]
+    fn the_columns_of_the_bars_are_counted_row_by_row_as_they_were_column_by_column() {
+        // What the function did for the columns before.
+        let before = |frame: &RgbaImage, top: usize, bottom: usize| {
+            let (w, h) = (frame.width() as usize, frame.height() as usize);
+            let pixels = frame.as_raw().as_chunks::<4>().0;
+            let black = |p: &[u8; 4]| p[..3].iter().all(|&colour| colour <= BAR_BLACK);
+            let column = |x: usize| (top..h - bottom).all(|y| black(&pixels[y * w + x]));
+            let left = (0..w).take_while(|&x| column(x)).count();
+            let right = (0..w).rev().take_while(|&x| column(x)).count();
+            let bar = |bar: usize| if bar * 100 >= w { bar } else { 0 };
+            if (left + right) * 4 > w * 3 {
+                (0, 0)
+            } else {
+                (bar(left) as u32, bar(right) as u32)
+            }
+        };
+        // Frames without bars above or below (the rows are not what is
+        // asked about here) and with every kind of side: none, one, two,
+        // ragged, with a bright pixel in them, all dark but one row.
+        let mut seed = 0x2545_f491u32;
+        let mut next = move |below: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed % below
+        };
+        for round in 0..400 {
+            let (w, h) = (1 + next(40), 1 + next(12));
+            let (left, right) = (next(w + 1), next(w + 1));
+            let ragged = next(3) == 0;
+            let speck = (next(4) == 0).then(|| (next(w), next(h)));
+            let frame = grey_frame(w, h, |x, y| {
+                let step = if ragged { (y * 7 + round) % 3 } else { 0 };
+                if speck == Some((x, y)) {
+                    200
+                } else if y == 0 && x >= left + step && x + right + step < w {
+                    // The first row is never black from end to end, so
+                    // that no bar above is found.
+                    90
+                } else if x < left + step || x + right + step >= w {
+                    (x * 5 + y) as u8 % (BAR_BLACK + 1)
+                } else {
+                    60 + (x + y) as u8 % 100
+                }
+            });
+            let (top, bottom, left, right) = black_bars(&frame);
+            assert_eq!(
+                (left, right),
+                before(&frame, top as usize, bottom as usize),
+                "round {round}: {w} x {h}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_models_time_is_not_the_wait_for_the_maps_lock() {
+        // The render thread keeps the maps' lock while it makes a picture.
+        // A map that came meanwhile was put down when the picture was
+        // made, and that wait was counted as the model's time: a model
+        // that answers at once looked as slow as a picture takes.
+        let shared = Arc::new(Shared {
+            for_model: Mutex::new(ForModel {
+                busy: true,
+                waiting: true,
+                pixels: vec![90; 28 * 14 * 4],
+                width: 28,
+                height: 14,
+                serial: 7,
+                detail: 518,
+            }),
+            ..Shared::new()
+        });
+        let held = Duration::from_millis(400);
+        let picture = lock(&shared.depth);
+        let state = shared.clone();
+        let worker = std::thread::spawn(move || {
+            depth_loop_with(&state, |_, _| Ok(RawDepth::new(2, 1, vec![0.0, 1.0]).ok()))
+        });
+        std::thread::sleep(held);
+        assert_eq!(
+            lock(&shared.answered).serial,
+            0,
+            "not answered before the map is there"
+        );
+        drop(picture);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while lock(&shared.answered).serial != 7 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let took = lock(&shared.answered).took;
+        shared.end();
+        worker.join().unwrap();
+        assert!(
+            took.is_some_and(|took| took < held / 2),
+            "the model answered at once and is said to have taken {took:?}"
+        );
+        assert_eq!(
+            lock(&shared.depth).latest.as_ref().map(|map| map.0),
+            Some(7)
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    #[ignore = "a matter of milliseconds: run alone"]
+    fn a_render_thread_that_waits_for_a_frame_stops_at_once() {
+        // A screen that does not change: the thread waits 150 ms at a time
+        // for a frame. Unwoken, it ended when the wait it happened to be
+        // in ran out, half of the time more than 75 ms later; ten times
+        // under that is the waking. Run alone, as the other tests of
+        // milliseconds are:
+        // `cargo test -p any2odyssey a_render_thread_that_waits -- --ignored`
+        for round in 0..10 {
+            let dir = tempfile::tempdir().unwrap();
+            let sink = FrameSink::in_folder(dir.path()).unwrap();
+            let capture = crate::capture::Fed::start();
+            let shared = Arc::new(Shared::new());
+            shared.lines.store(720, Ordering::Relaxed);
+            *lock(&shared.sink) = (1, Some(sink.clone()));
+            *lock(&shared.frames) = Some(capture.frames());
+            let (source, state) = (capture.frames(), shared.clone());
+            let render = std::thread::spawn(move || render_loop(&source, &state));
+            capture.feed(320, 180, &vec![90; 320 * 180 * 4]);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while sink.written().0 == 0 && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            // Somewhere inside a wait, another place in it each round.
+            std::thread::sleep(Duration::from_millis(20 + 13 * round));
+            let asked = Instant::now();
+            shared.end();
+            render.join().unwrap();
+            assert!(
+                asked.elapsed() < Duration::from_millis(75),
+                "round {round}: stopped after {:?}",
+                asked.elapsed()
+            );
+        }
     }
 
     /// Feed a film of `frames` frames, 40 ms apart, to the render loop and

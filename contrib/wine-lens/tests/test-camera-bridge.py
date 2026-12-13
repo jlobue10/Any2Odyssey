@@ -142,6 +142,15 @@ class CameraBridgeTests(unittest.TestCase):
         self.assertEqual(done.returncode, 1)
         self.assertIn(f"no usable secret in {short}", done.stderr)
 
+    def test_a_port_that_is_no_port_is_refused(self):
+        # An empty one is what tracking.sh passes when the set-up's port file is missing: the bridge took
+        # it as 0, listened on a port the system picked and stayed, with no camera for the tracker.
+        for port in ("", "0", "65536", "-1", "47816x", "port", "99999999999999999999"):
+            done = subprocess.run([self.binary, "/dev/null", port, str(self.secret)], stdin=subprocess.DEVNULL,
+                                  capture_output=True, text=True, timeout=5)
+            self.assertEqual(done.returncode, 2, port)
+            self.assertIn("is not a port", done.stderr, port)
+
     def test_challenges_differ(self):
         nonce = b"0123456789abcdef" * 2
         first = self.challenge(self.client, nonce)

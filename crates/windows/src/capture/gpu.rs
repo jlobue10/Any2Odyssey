@@ -398,11 +398,35 @@ impl GpuDesktopCapture {
             ));
         }
         let full = self.capture == self.output_bounds;
-        let current: ID3D11Texture2D = if desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT {
+        // Before the frame is converted: an HDR frame is drawn straight
+        // into this window's back buffer.
+        if let (Some(window), None) = (window, &self.surface) {
+            self.surface = Some(
+                GpuSurface::new(
+                    &self.device,
+                    window,
+                    self.capture.width as u32,
+                    self.capture.height as u32,
+                )
+                .map_err(|e| format!("Offscreen surface: {e}"))?,
+            );
+        }
+        // The frame as a texture of the back buffer's size and format, or
+        // nothing where it has been drawn into the back buffer already.
+        let current: Option<ID3D11Texture2D> = if desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT {
             self.ensure_hdr_converter()
                 .map_err(|e| format!("HDR converter: {e}"))?;
             let hdr = self.hdr.as_ref().expect("ensured");
             self.copy_region(&texture, &hdr.input, full);
+            // For a window the pass writes the back buffer itself, which has
+            // the size and the format of `hdr.output`: drawn there first,
+            // every frame was copied once more on its way to the screen
+            // (33 MB at 3840 x 2160). A read-back still takes the texture.
+            let back_buffer = match (window, &self.surface) {
+                (Some(_), Some(surface)) => Some(surface.target()),
+                _ => None,
+            };
+            let target = back_buffer.unwrap_or(&hdr.target);
             unsafe {
                 self.context.IASetInputLayout(None);
                 self.context
@@ -412,7 +436,7 @@ impl GpuDesktopCapture {
                 self.context
                     .PSSetShaderResources(0, Some(&[Some(hdr.view.clone())]));
                 self.context
-                    .OMSetRenderTargets(Some(&[Some(hdr.target.clone())]), None);
+                    .OMSetRenderTargets(Some(&[Some(target.clone())]), None);
                 self.context.RSSetViewports(Some(&[D3D11_VIEWPORT {
                     TopLeftX: 0.0,
                     TopLeftY: 0.0,
@@ -425,9 +449,12 @@ impl GpuDesktopCapture {
                 self.context.OMSetRenderTargets(None, None);
                 self.context.PSSetShaderResources(0, Some(&[None]));
             }
-            hdr.output.clone()
+            match back_buffer {
+                Some(_) => None,
+                None => Some(hdr.output.clone()),
+            }
         } else if desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM {
-            if full {
+            Some(if full {
                 texture.clone()
             } else {
                 if self.sdr_input.is_none() {
@@ -438,32 +465,22 @@ impl GpuDesktopCapture {
                 let dst = self.sdr_input.clone().expect("created");
                 self.copy_region(&texture, &dst, false);
                 dst
-            }
+            })
         } else {
             return Err(format!(
                 "Unsupported desktop pixel format: {:?}",
                 desc.Format
             ));
         };
-        let result = if let Some(window) = window {
-            if self.surface.is_none() {
-                self.surface = Some(
-                    GpuSurface::new(
-                        &self.device,
-                        window,
-                        self.capture.width as u32,
-                        self.capture.height as u32,
-                    )
-                    .map_err(|e| format!("Offscreen surface: {e}"))?,
-                );
+        let result = if window.is_some() {
+            let surface = self.surface.as_ref().expect("created above");
+            match &current {
+                Some(image) => surface.present(image),
+                None => surface.present_drawn(),
             }
-            self.surface
-                .as_ref()
-                .expect("created")
-                .present(&current)
-                .map_err(|e| format!("Present: {e}"))
-        } else if let Some(pixels) = pixels {
-            self.read_pixels(&current, pixels)
+            .map_err(|e| format!("Present: {e}"))
+        } else if let (Some(pixels), Some(image)) = (pixels, &current) {
+            self.read_pixels(image, pixels)
         } else {
             Ok(())
         };

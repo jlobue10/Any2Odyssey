@@ -20,6 +20,7 @@ class WatcherTests(unittest.TestCase):
         self.root = Path(self.directory.name)
         for name in ("build", "tools", "bin"):
             (self.root / name).mkdir()
+        (self.root / "prefix/drive_c/Program Files/LeiaSR/Platform/bin").mkdir(parents=True)  # the host runs from there
         shutil.copy(SCRIPT, self.root / "any2odyssey-weaver")
         (self.root / "any2odyssey-weaver").chmod(0o755)
         (self.root / "build/any2odyssey-weaver.exe").touch()
@@ -90,6 +91,7 @@ class TrackingAnswerTests(unittest.TestCase):
         self.root = Path(self.directory.name)
         for name in ("build", "tools", "bin"):
             (self.root / name).mkdir()
+        (self.root / "prefix/drive_c/Program Files/LeiaSR/Platform/bin").mkdir(parents=True)  # the host runs from there
         shutil.copy(SCRIPT, self.root / "any2odyssey-weaver")
         (self.root / "any2odyssey-weaver").chmod(0o755)
         (self.root / "build/any2odyssey-weaver.exe").touch()
@@ -123,6 +125,26 @@ class TrackingAnswerTests(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline, "tracking was not stopped")
             time.sleep(0.02)
         return done.stdout.splitlines()
+
+    def test_the_host_runs_from_leias_folder_and_not_from_where_it_was_started(self):
+        # Leia's libraries are asked for by name, and the current folder is searched before the ones
+        # WINEPATH names: whatever folder Any2Odyssey was started from must not be that folder.
+        leia = self.root / "prefix/drive_c/Program Files/LeiaSR/Platform/bin"
+        self.program("bin/wine", 'pwd >"$ROOT/host ran in"\nprintf "%s\\n" "$2" >"$ROOT/frame given"\necho on\n')
+        self.assertEqual(self.said("echo on"), ["on"])
+        self.assertEqual((self.root / "host ran in").read_text().strip(), str(leia.resolve()))
+        # (the frame file still as a whole path, on Wine's drive for the Linux file system)
+        given = (self.root / "frame given").read_text().strip()
+        self.assertEqual(given, "Z:" + str((self.root / "frame").resolve()).replace("/", "\\"))
+
+    def test_without_leias_folder_the_host_is_not_run_from_another(self):
+        leia = self.root / "prefix/drive_c/Program Files/LeiaSR/Platform/bin"
+        leia.rmdir()
+        self.program("bin/wine", 'echo ran >"$ROOT/host ran"\necho on\n')
+        said = self.said("echo on")
+        self.assertEqual(len(said), 1, said)
+        self.assertTrue(said[0].startswith("error: "), said)
+        self.assertFalse((self.root / "host ran").exists())
 
     def test_tracking_that_started_is_not_reported(self):
         self.assertEqual(self.said("echo on"), ["on"])

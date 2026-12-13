@@ -16,8 +16,26 @@ if ! command -v wineserver >/dev/null; then
         if [ -x "$d/wineserver" ]; then PATH=$PATH:$d; break; fi
     done
 fi
-WINEDEBUG=-all wineserver -k 2>/dev/null
-sleep 3
+# The three seconds after the server is told to leave are for a server that was there: its programs go with
+# it, and take that long. With none there (the first start after a login) nothing is on its way out and the
+# wait was three seconds of every such start for nothing. It is left out only where both say so: the
+# server's own answer (it fails when it finds no server to end) and the list of this user's processes, in
+# which a server of this prefix is looked for before it is told to leave. Anything else waits as before:
+# a server that would not go, one found under another spelling of the prefix, a list that could not be read.
+server_seen() {
+    servers=$(pgrep -u "$(id -u)" -x wineserver 2>/dev/null)
+    [ $? -le 1 ] || return 0
+    for pid in $servers; do
+        tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | grep -q -x -F "WINEPREFIX=$WINEPREFIX" && return 0
+    done
+    return 1
+}
+end_server() {
+    seen=
+    server_seen && seen=1
+    if WINEDEBUG=-all wineserver -k 2>/dev/null || [ -n "$seen" ]; then sleep 3; fi
+}
+end_server
 # A server asked to leave takes the prefix's programs with it. One that was killed outright, or crashed,
 # leaves them behind, and they can do nothing without it; but Leia's service, session and tracker are looked
 # for by name (tools/ensure-stack.sh, tools/tracking.sh), and the ones left behind were taken for running.
@@ -110,8 +128,7 @@ if [ -n "$STALE" ]; then
             fi
         done
     fi
-    WINEDEBUG=-all wineserver -k 2>/dev/null
-    sleep 3
+    end_server
 fi
 # Wine ends its services three seconds after the last ordinary program of the prefix has left, and a service
 # counts as none. Until SRSession.exe runs (the last line here), the only ordinary programs are the short

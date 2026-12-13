@@ -27,6 +27,7 @@ use std::pin::Pin;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Mutex, PoisonError};
 use std::task::Poll;
+use std::time::Duration;
 
 use ashpd::desktop::global_shortcuts::{BindShortcutsOptions, GlobalShortcuts, NewShortcut};
 use ashpd::desktop::{CreateSessionOptions, Session};
@@ -157,6 +158,10 @@ fn failure_line(error: &ashpd::Error) -> String {
 const ENDED_BY_DESKTOP: &str =
     "Global shortcuts: the desktop ended them. Tick the box to ask again.";
 
+/// What the status line says when the desktop's portal did not answer.
+const NOT_ANSWERED: &str =
+    "Global shortcuts: the desktop did not answer. Tick the box to ask again.";
+
 /// The shortcuts while they are wanted. Dropping it ends them: the desktop
 /// is told, and has its keys back.
 pub struct Shortcuts {
@@ -183,14 +188,23 @@ impl Shortcuts {
                 let mut before = BEFORE.lock().unwrap_or_else(PoisonError::into_inner);
                 let earlier = before.take();
                 *before = Some(runtime.spawn(async move {
+                    let mut unwanted = unwanted;
                     // One session at a time: the desktop tells every session
                     // of a press, and with two a press would be taken twice.
+                    // The one before ends within the patience of its last
+                    // steps once it is not wanted (`serve`); it is waited
+                    // for only as long as this one is wanted itself. It was
+                    // waited for without end, and one that hung on a portal
+                    // that did not answer held up every one after it.
                     if let Some(earlier) = earlier {
-                        let _ = earlier.await;
+                        if unless(&mut unwanted, earlier).await.is_none() {
+                            return;
+                        }
                     }
                     let said = match serve(&tx, &wake, unwanted).await {
                         Ok(End::Unwanted) => return,
                         Ok(End::ByDesktop) => ENDED_BY_DESKTOP.to_owned(),
+                        Ok(End::NoAnswer) => NOT_ANSWERED.to_owned(),
                         Err(error) => failure_line(&error),
                     };
                     let _ = tx.send(Event::Failed(said));
@@ -235,6 +249,66 @@ enum End {
     /// The desktop closed the session, stopped telling of presses, or its
     /// portal left the bus.
     ByDesktop,
+    /// The portal did not answer a request that needs no one's decision.
+    NoAnswer,
+}
+
+/// How long the portal's answer is waited for where it asks nobody: it
+/// comes within milliseconds from a portal that is well. (Binding the
+/// shortcuts is not such a request: the desktop may ask the user.)
+const ANSWER_PATIENCE: Duration = Duration::from_secs(10);
+
+/// How long the portal's answer to the closing of a session is waited for.
+const CLOSE_PATIENCE: Duration = Duration::from_millis(1500);
+
+/// What `future` gives, or nothing where it has not given it after
+/// `patience`.
+///
+/// The clock is a thread that sleeps: the portal's runtime is built without
+/// timers of its own. Where no thread can be started there is no limit, as
+/// there was none before.
+async fn within<T>(patience: Duration, future: impl Future<Output = T>) -> Option<T> {
+    let (over, mut late) = oneshot::channel();
+    let clock = std::thread::Builder::new().name("portal-patience".into());
+    let _ = clock.spawn(move || {
+        std::thread::sleep(patience);
+        let _ = over.send(());
+    });
+    let mut future = std::pin::pin!(future);
+    let mut limited = true;
+    std::future::poll_fn(|context| {
+        if let Poll::Ready(answer) = future.as_mut().poll(context) {
+            return Poll::Ready(Some(answer));
+        }
+        if limited {
+            match Pin::new(&mut late).poll(context) {
+                Poll::Ready(Ok(())) => return Poll::Ready(None),
+                // No clock was started: not asked again.
+                Poll::Ready(Err(_)) => limited = false,
+                Poll::Pending => {}
+            }
+        }
+        Poll::Pending
+    })
+    .await
+}
+
+/// What the portal answers to a request that asks nobody, or how the
+/// shortcuts end without the answer: they are no longer wanted, or it has
+/// not come within [`ANSWER_PATIENCE`]. A portal that does not answer (its
+/// program, or the program behind it, stopped or hung) kept the shortcuts
+/// at such a request for good, with nothing said and with every later
+/// tick of the box waiting behind it.
+async fn answered<T>(
+    unwanted: &mut oneshot::Receiver<()>,
+    patience: Duration,
+    future: impl Future<Output = T>,
+) -> Result<T, End> {
+    match unless(unwanted, within(patience, future)).await {
+        Some(Some(answer)) => Ok(answer),
+        Some(None) => Err(End::NoAnswer),
+        None => Err(End::Unwanted),
+    }
 }
 
 /// What `future` gives, or nothing once the other end of `unwanted` is gone.
@@ -295,19 +369,30 @@ async fn serve(
 ) -> Result<End, ashpd::Error> {
     // A connection of their own, on which this program first says who it
     // is (see `name_this_program`): only the first call on a connection can.
-    let connection = ashpd::zbus::Connection::session().await?;
-    let _ = name_this_program(&connection).await;
-    let portal = GlobalShortcuts::with_connection(connection.clone()).await?;
+    let opening = async {
+        let connection = ashpd::zbus::Connection::session().await?;
+        let _ = name_this_program(&connection).await;
+        let portal = GlobalShortcuts::with_connection(connection.clone()).await?;
+        Ok::<_, ashpd::Error>((connection, portal))
+    };
+    let (connection, portal) = match answered(&mut unwanted, ANSWER_PATIENCE, opening).await {
+        Ok(opened) => opened?,
+        Err(end) => return Ok(end),
+    };
     // (Not while the session is being made: one that the desktop has made
-    // and this program has not heard of could not be closed.)
+    // and this program has not heard of could not be closed. So that
+    // request is given up only when its answer does not come.)
     if !matches!(unwanted.try_recv(), Err(TryRecvError::Empty)) {
         return Ok(End::Unwanted);
     }
-    let session = portal
-        .create_session(CreateSessionOptions::default())
-        .await?;
+    let making = portal.create_session(CreateSessionOptions::default());
+    let Some(session) = within(ANSWER_PATIENCE, making).await else {
+        return Ok(End::NoAnswer);
+    };
+    let session = session?;
     let end = hold(&connection, &portal, &session, tx, wake, &mut unwanted).await;
-    let _ = session.close().await;
+    // The shortcuts after these wait for this (`Shortcuts::start`).
+    let _ = within(CLOSE_PATIENCE, session.close()).await;
     end
 }
 
@@ -325,15 +410,23 @@ async fn hold(
         .map(|w| NewShortcut::new(w.id, w.does).preferred_trigger(w.keys))
         .collect();
     // Listening before binding: no press between the two is lost.
-    let pressed = portal.receive_activated().await?;
-    let closed = session.receive_closed().await?;
+    // (Each of these asks the bus, and is given up like any request that
+    // asks nobody: `answered`.)
+    macro_rules! answer_of {
+        ($request:expr) => {
+            match answered(unwanted, ANSWER_PATIENCE, $request).await {
+                Ok(answer) => answer?,
+                Err(end) => return Ok(end),
+            }
+        };
+    }
+    let pressed = answer_of!(portal.receive_activated());
+    let closed = answer_of!(session.receive_closed());
     // A portal that leaves the bus (restarted by an update of its package,
     // or fallen over) says nothing to its sessions, and the one that comes
     // after it knows none of them.
-    let bus = ashpd::zbus::fdo::DBusProxy::new(connection).await?;
-    let left = bus
-        .receive_name_owner_changed_with_args(&[(0, PORTAL)])
-        .await?;
+    let bus = answer_of!(ashpd::zbus::fdo::DBusProxy::new(connection));
+    let left = answer_of!(bus.receive_name_owner_changed_with_args(&[(0, PORTAL)]));
     // The desktop may ask the user here, and the box may be cleared while
     // it does: closing the session takes its dialog away.
     let bind = async {
@@ -584,6 +677,62 @@ mod tests {
             runtime.block_on(unless(&mut unwanted, std::future::pending::<()>())),
             None
         );
+    }
+
+    #[test]
+    fn an_answer_that_does_not_come_is_waited_for_only_so_long() {
+        let runtime = crate::capture::portal_runtime().unwrap();
+        let long = Duration::from_secs(30);
+        // One that comes is taken, however long the patience.
+        let asked = std::time::Instant::now();
+        assert_eq!(runtime.block_on(within(long, async { 7 })), Some(7));
+        assert!(asked.elapsed() < Duration::from_secs(10));
+        // One that never comes: the wait ends when the patience does.
+        let patience = Duration::from_millis(200);
+        let asked = std::time::Instant::now();
+        assert_eq!(
+            runtime.block_on(within(patience, std::future::pending::<()>())),
+            None
+        );
+        assert!(asked.elapsed() >= patience);
+        assert!(asked.elapsed() < Duration::from_secs(10));
+        // A request to the portal ends as what it was: answered, not
+        // answered, or no longer wanted.
+        let (wanted, mut unwanted) = oneshot::channel::<()>();
+        assert_eq!(
+            runtime.block_on(answered(&mut unwanted, long, async { 7 })),
+            Ok(7)
+        );
+        assert_eq!(
+            runtime.block_on(answered(
+                &mut unwanted,
+                patience,
+                std::future::pending::<()>()
+            )),
+            Err(End::NoAnswer)
+        );
+        let waiting = runtime.spawn(async move {
+            answered(&mut unwanted, long, std::future::pending::<()>()).await
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!waiting.is_finished());
+        drop(wanted);
+        assert_eq!(runtime.block_on(waiting).unwrap(), Err(End::Unwanted));
+    }
+
+    #[test]
+    fn shortcuts_wait_for_the_ones_before_only_while_they_are_wanted() {
+        // The task of shortcuts that hang (a portal that does not answer)
+        // is before these in the line. These are let go of: their own task
+        // ends, and the next ones do not wait behind it.
+        let runtime = crate::capture::portal_runtime().unwrap();
+        let hung = runtime.spawn(std::future::pending::<()>());
+        let (wanted, mut unwanted) = oneshot::channel::<()>();
+        let waiting = runtime.spawn(async move { unless(&mut unwanted, hung).await.is_none() });
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!waiting.is_finished());
+        drop(wanted);
+        assert!(runtime.block_on(waiting).unwrap());
     }
 
     #[test]
