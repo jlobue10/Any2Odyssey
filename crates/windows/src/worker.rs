@@ -4,7 +4,7 @@
 //! `worker-status.json` until the parent signals its stop event, exits, or
 //! the engine closes.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -35,6 +35,7 @@ use crate::mirror::{
     self, Mirror, TIMER_OVERLAY, TIMER_POLL, TIMER_UPDATE, WM_FRAME_ARRIVED, WM_STOP_WAKE,
 };
 use crate::overlay::OverlayController;
+use crate::pace::{self, Change, Counts, EnginePace, Governor, GpuPriority, Sharing, Why};
 use crate::processes::{current_pid, ParentWatch};
 use crate::source_notice::SourceNotice;
 use crate::start_notice::StartNotice;
@@ -299,6 +300,149 @@ struct Exit {
     message: Option<String>,
 }
 
+/// The sharing of the GPU between the engine and the program shown (see
+/// [`pace`]), as the worker's poll drives it.
+struct GpuSharing {
+    governor: Governor,
+    /// The time one frame of a paced engine lasts.
+    period: Duration,
+    /// The hook could not be set: the engine is left alone for this run.
+    failed: bool,
+    began: Instant,
+    /// The engine's counts at the end of the last stretch judged.
+    last: Option<(Instant, Counts)>,
+    foreground: isize,
+    focus_changed: bool,
+    /// Lines written about focus changes, which can be many.
+    focus_lines: u32,
+}
+
+/// The engine's frames are counted from this long after it is ready.
+const SHARING_GRACE: Duration = Duration::from_secs(3);
+/// The shortest stretch the engine's frame rate is read over.
+const SHARING_STRETCH: Duration = Duration::from_millis(450);
+
+impl GpuSharing {
+    fn new(refresh_hz: Option<f64>, sharing: Sharing) -> Option<GpuSharing> {
+        let period = pace::period(refresh_hz?);
+        Some(GpuSharing {
+            governor: Governor::new(period, sharing)?,
+            period,
+            failed: false,
+            began: Instant::now(),
+            last: None,
+            foreground: 0,
+            focus_changed: false,
+            focus_lines: 0,
+        })
+    }
+
+    /// Called at every poll once the engine's output is attached;
+    /// `ready_for` is how long the engine has been showing 3D.
+    fn poll(
+        &mut self,
+        ready_for: Option<Duration>,
+        engine_pace: &RefCell<Option<EnginePace>>,
+        output: HWND,
+        log: &dyn Fn(&str),
+    ) {
+        // Not while the engine loads its model: its thread takes no
+        // messages then, and its first frames come slowly.
+        if self.failed || ready_for.is_none_or(|time| time < SHARING_GRACE) {
+            return;
+        }
+        let mut engine_pace = engine_pace.borrow_mut();
+        let Some(pace) = engine_pace.as_ref() else {
+            match EnginePace::start(output) {
+                Ok(pace) => *engine_pace = Some(pace),
+                Err(e) => {
+                    self.failed = true;
+                    log(&format!(
+                        "The engine's frames cannot be counted ({e}); the GPU is not shared with the program shown."
+                    ));
+                }
+            }
+            return;
+        };
+        let foreground = win::foreground().0 as isize;
+        self.focus_changed |= std::mem::replace(&mut self.foreground, foreground) != foreground;
+        let now = Instant::now();
+        let counts = pace.counts();
+        let Some((then, before)) = self.last else {
+            self.last = Some((now, counts));
+            self.focus_changed = false;
+            return;
+        };
+        let stretch = now.duration_since(then);
+        if stretch < SHARING_STRETCH {
+            return;
+        }
+        self.last = Some((now, counts));
+        let change = self.governor.window(pace::Window {
+            now: now.duration_since(self.began).as_secs_f64(),
+            seconds: stretch.as_secs_f64(),
+            frames: counts.frames - before.frames,
+            waited: counts.waited.saturating_sub(before.waited).as_secs_f64(),
+            focus_changed: std::mem::take(&mut self.focus_changed),
+        });
+        match change {
+            None => {}
+            Some(Change::Share { rate }) => {
+                // The pace first: the priority is for a paced engine only.
+                pace.hold(Some(self.period));
+                match pace::set_gpu_priority(GpuPriority::Realtime) {
+                    Ok(()) => {
+                        if self.focus_lines <= FOCUS_LINES {
+                            log(&format!(
+                                "Sharing the GPU with the program shown: the engine was getting {rate:.0} frames a second, and now draws one per {:.2} ms, ahead of other programs.",
+                                self.period.as_secs_f64() * 1000.0
+                            ));
+                        }
+                    }
+                    Err(e) => {
+                        pace.hold(None);
+                        self.governor.give_up();
+                        log(&format!(
+                            "The GPU is not shared with the program shown: Windows refused the scheduling priority ({e})."
+                        ));
+                    }
+                }
+            }
+            Some(Change::Free(why)) => {
+                // The priority first: an engine that is not paced must not
+                // have it.
+                let _ = pace::set_gpu_priority(GpuPriority::Normal);
+                pace.hold(None);
+                match why {
+                    Why::FocusChanged => {
+                        self.focus_lines += 1;
+                        if self.focus_lines <= FOCUS_LINES {
+                            log(&format!(
+                                "Another window is in front: the engine draws at its own rate again until it is seen starved{}.",
+                                if self.focus_lines == FOCUS_LINES {
+                                    " (said for the last time in this run, as is the sharing that follows)"
+                                } else {
+                                    ""
+                                }
+                            ));
+                        }
+                    }
+                    Why::TooHeavy { busy } => log(&format!(
+                        "The GPU is no longer shared with the program shown: the engine needs {:.0}% of the time between two frames, which leaves too little for other programs if it goes first.",
+                        busy * 100.0
+                    )),
+                    Why::Stalled => log(
+                        "The GPU is no longer shared with the program shown: the engine stopped taking its window messages.",
+                    ),
+                }
+            }
+        }
+    }
+}
+
+/// Focus changes written to the log per run.
+const FOCUS_LINES: u32 = 5;
+
 fn fail(code: i32, message: impl Into<String>) -> Exit {
     Exit {
         code,
@@ -450,6 +594,16 @@ fn run_inner(
     library.start(surface.hwnd(), prefs.side_by_side, ENGINE_CORE_HINT);
     let mut started = true;
     let hwnd = surface.hwnd();
+    // The hook on the engine's thread through which the GPU is shared with
+    // the program shown (see `pace`), set once the engine's output is
+    // attached. The shutdown closure takes it off before the engine is
+    // stopped.
+    let engine_pace: RefCell<Option<EnginePace>> = RefCell::new(None);
+    let mut gpu_sharing = GpuSharing::new(
+        crate::capture::wgc::plausible_refresh(crate::display_color::refresh_rate(&device_name)),
+        Sharing::from_environment(),
+    );
+    let mut ready_at: Option<Instant> = None;
     // Set once the engine's output has answered: its model is loaded and it
     // draws. Until then the engine is in the middle of its load.
     let engine_running = Cell::new(false);
@@ -502,6 +656,13 @@ fn run_inner(
         mirror::kill_timer(hwnd, TIMER_OVERLAY);
         mirror::kill_timer(hwnd, TIMER_UPDATE);
         start_notice.close();
+        // The hook comes off before the engine's thread ends, and the
+        // priority before the hook: whatever goes wrong from here on, the
+        // engine is not ahead of every other program without a pace.
+        if let Some(pace) = engine_pace.borrow_mut().take() {
+            let _ = pace::set_gpu_priority(GpuPriority::Normal);
+            drop(pace);
+        }
         stop_engine(started);
         surface.close();
     };
@@ -577,6 +738,12 @@ fn run_inner(
                 // A window mode that started without a source has its notice
                 // up; "3D active" over a surface showing nothing would hide it.
                 source_notice.status_written();
+            }
+            if ready && ready_at.is_none() {
+                ready_at = Some(Instant::now());
+            }
+            if let (Some(sharing), Some(output)) = (gpu_sharing.as_mut(), overlay.output()) {
+                sharing.poll(ready_at.map(|at| at.elapsed()), &engine_pace, output, &*log);
             }
             if !ready
                 && answered_at.is_none()

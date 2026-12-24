@@ -71,13 +71,13 @@ const DEFAULT_MIN_UPDATE_INTERVAL: i64 = 160_000;
 
 /// A refresh rate the cadence can be derived from. Anything outside this
 /// range is a failed or nonsensical query, not a display.
-fn plausible_refresh(refresh_hz: Option<f64>) -> Option<f64> {
+pub fn plausible_refresh(refresh_hz: Option<f64>) -> Option<f64> {
     refresh_hz.filter(|hz| (24.0..=1000.0).contains(hz))
 }
 
 /// How many display refreshes pass per delivered frame: as close to 60
 /// frames a second as a whole number of refreshes gets.
-fn refreshes_per_frame(refresh_hz: f64) -> f64 {
+pub fn refreshes_per_frame(refresh_hz: f64) -> f64 {
     (refresh_hz / 60.0).round().max(1.0)
 }
 
