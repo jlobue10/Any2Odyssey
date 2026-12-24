@@ -43,6 +43,8 @@ pub struct OverlayController {
     raise_logged: Option<Instant>,
     raises_unlogged: u32,
     verify_taskbar_at: Option<Instant>,
+    /// When the order of the desktop's windows was last looked at.
+    order_checked: Option<Instant>,
     /// A requested restore that has not been carried out yet. The request
     /// arrives once (an auto-reset event), possibly before Samsung's output
     /// window exists.
@@ -72,6 +74,7 @@ impl OverlayController {
             raise_logged: None,
             raises_unlogged: 0,
             verify_taskbar_at: None,
+            order_checked: None,
             restore_pending: false,
             configured: false,
             answered: false,
@@ -83,6 +86,11 @@ impl OverlayController {
     /// has its input-safe styles: the model is loaded and the engine draws.
     pub fn attached(&self) -> bool {
         self.configured && self.output.is_some_and(win::is_window)
+    }
+
+    /// The engine's output window, once it is attached.
+    pub fn output(&self) -> Option<HWND> {
+        self.output.filter(|_| self.attached())
     }
 
     /// The engine's thread has answered at some tick: the engine has loaded
@@ -197,65 +205,50 @@ impl OverlayController {
         let focus = win::foreground();
         let focus_changed = focus != self.previous_focus;
         self.previous_focus = focus;
-        let due = self
+        if !restore && !self.keep_on_top {
+            return Ok(());
+        }
+        let hidden = win::is_iconic(output) || !win::is_visible(output);
+        // The output itself is not as it has to be: raised whatever is
+        // above it.
+        let displaced = changed || hidden || old & WS_EX_TOPMOST_BIT == 0;
+        let order_due = self
+            .order_checked
+            .is_none_or(|t| t.elapsed() >= ORDER_CHECK);
+        if !(restore || displaced || focus_changed || order_due) {
+            return Ok(());
+        }
+        // Looking the windows up sends nothing to any of them.
+        let order = self.order(output);
+        self.order_checked = Some(Instant::now());
+        let raise_due = self
             .last_raise
             .is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
-        if restore
-            || (self.keep_on_top
-                && (changed
-                    || focus_changed
-                    || win::is_iconic(output)
-                    || !win::is_visible(output)
-                    || old & WS_EX_TOPMOST_BIT == 0
-                    || due))
-        {
-            // The windows of the controls (parent process) that must stay
-            // reachable above the output. Looking them up sends nothing.
-            let parent = self.parent_pid;
-            let mut controls = Vec::new();
-            win::enum_windows(|h| {
-                if win::process_id(h) == parent && win::is_visible(h) && !win::is_iconic(h) {
-                    controls.push(h);
-                }
-            });
-            // The output belongs to the engine's thread and the controls to
-            // another process. A plain SetWindowPos or ShowWindow is sent to
-            // the owning thread and waits for it: this runs on the capture
-            // thread at least once a second, so every wait is a late frame,
-            // and a controls window that stopped answering would freeze
-            // capture with the watchdog unarmed.
-            //
-            // With no controls window on screen (hidden in the tray, the
-            // usual state) nothing has to be ordered against the output, so
-            // its raise is posted. With one on screen the order matters:
-            // the output must be raised first and the controls after it,
-            // and two posted requests are processed by two threads in
-            // either order. The output's raise is then sent as before, and
-            // only the controls' raise, which follows it, is posted.
-            let posted = if controls.is_empty() {
-                win::SWP_ASYNCWINDOWPOS
-            } else {
-                0
-            };
-            if win::is_iconic(output) || !win::is_visible(output) {
-                if controls.is_empty() {
-                    win::show_window_async(output, win::SW_SHOWNOACTIVATE);
-                } else {
-                    win::show_window(output, win::SW_SHOWNOACTIVATE);
-                }
+        // The output used to be raised once a second whatever was above it,
+        // and with a window of the controls on the screen that raise was
+        // sent, not posted. The controls always have such a window (the one
+        // their event loop keeps, 16 pixels wide), so it was sent every
+        // time: the capture thread waited for the engine's thread to take
+        // the request apart, three to six of its frames, and no frame
+        // reached the engine meanwhile (90 to 190 ms out of every 1.2 s,
+        // measured with a game on the screen). Now the output is raised
+        // when something is above it that it has to be above, at most once
+        // a second, and every request is posted.
+        if should_raise(restore, displaced, order.covered, focus_changed, raise_due) {
+            if hidden {
+                win::show_window_async(output, win::SW_SHOWNOACTIVATE);
             }
-            let flags = win::SWP_NOSIZE_NOMOVE_NOACTIVATE | win::SWP_SHOWWINDOW | posted;
+            let flags =
+                win::SWP_NOSIZE_NOMOVE_NOACTIVATE | win::SWP_SHOWWINDOW | win::SWP_ASYNCWINDOWPOS;
             win::set_window_pos(output, Some(win::hwnd_topmost()), None, flags)
                 .map_err(|e| format!("Could not restore the 3D overlay: {e}"))?;
-            // Above the output, without activating them.
-            for h in controls {
-                let _ = win::set_window_pos(
-                    h,
-                    Some(win::hwnd_topmost()),
-                    None,
-                    win::SWP_NOSIZE_NOMOVE_NOACTIVATE | win::SWP_ASYNCWINDOWPOS,
-                );
-            }
+            // The controls stay reachable above the output, without being
+            // activated. They belong to another process, and two posted
+            // requests are carried out by two threads in either order:
+            // where the controls end up below the output, the next look at
+            // the order (the next tick) raises them alone.
+            self.raise_controls(&order.controls);
+            self.order_checked = None;
             self.last_raise = Some(Instant::now());
             self.restore_pending = false;
             if restore {
@@ -277,9 +270,120 @@ impl OverlayController {
                     self.raises_unlogged = 0;
                 }
             }
+        } else if !order.controls_below.is_empty() {
+            // Only the controls are out of place: the output is not touched.
+            self.raise_controls(&order.controls_below);
         }
         Ok(())
     }
+
+    /// Post a raise to each of the controls' windows, without activating it.
+    fn raise_controls(&self, controls: &[HWND]) {
+        for &h in controls {
+            let _ = win::set_window_pos(
+                h,
+                Some(win::hwnd_topmost()),
+                None,
+                win::SWP_NOSIZE_NOMOVE_NOACTIVATE | win::SWP_ASYNCWINDOWPOS,
+            );
+        }
+    }
+
+    /// Where the output stands among the windows on the desktop.
+    fn order(&self, output: HWND) -> Order {
+        let area = win::window_rect(output);
+        let mut placed = Vec::new();
+        let mut below = false;
+        win::enum_windows(|h| {
+            if h == output {
+                below = true;
+                placed.push((Placed::Output, h));
+                return;
+            }
+            if !win::is_visible(h) || win::is_iconic(h) {
+                return;
+            }
+            let pid = win::process_id(h);
+            if pid == self.parent_pid {
+                placed.push((Placed::Controls, h));
+            } else if !below
+                && pid != self.worker_pid
+                && area.is_some_and(|area| {
+                    win::window_rect(h).is_some_and(|r| !r.is_empty() && r.intersects(&area))
+                })
+                && !win::is_cloaked(h)
+            {
+                placed.push((Placed::Covering, h));
+            }
+        });
+        read_order(&placed)
+    }
+}
+
+/// How long one look at the order of the desktop's windows stands. The look
+/// lists every top-level window, which is too much for every tick and cheap
+/// four times a second.
+const ORDER_CHECK: Duration = Duration::from_millis(250);
+
+/// What a window on the desktop is to the output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Placed {
+    /// The engine's output itself.
+    Output,
+    /// A window of the controls that is on the screen.
+    Controls,
+    /// Another program's window that is on the screen, not cloaked, and
+    /// shares pixels with the output.
+    Covering,
+}
+
+/// The order of the windows as far as the output is concerned.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Order {
+    /// Another program's window is above the output and over its area.
+    covered: bool,
+    /// Every window of the controls that is on the screen.
+    controls: Vec<HWND>,
+    /// Those of them that are below the output.
+    controls_below: Vec<HWND>,
+}
+
+/// Read `placed`, the windows that matter from the top of the Z order down.
+fn read_order(placed: &[(Placed, HWND)]) -> Order {
+    let mut order = Order::default();
+    let mut below = false;
+    for &(what, window) in placed {
+        match what {
+            Placed::Output => below = true,
+            Placed::Controls => {
+                order.controls.push(window);
+                if below {
+                    order.controls_below.push(window);
+                }
+            }
+            Placed::Covering => order.covered |= !below,
+        }
+    }
+    order
+}
+
+/// Whether the output is raised at this tick.
+///
+/// A requested restore and an output that is not as it has to be (`displaced`:
+/// its styles were just set, it is hidden or minimized, or it lost its
+/// topmost style) are raised at once. Otherwise it is raised only where
+/// another program's window is above it: at once when the foreground window
+/// just changed, which is when such a window comes up, and at most once a
+/// second (`raise_due`) while one stays there, for a window that Windows
+/// keeps above every other.
+fn should_raise(
+    restore: bool,
+    displaced: bool,
+    covered: bool,
+    focus_changed: bool,
+    raise_due: bool,
+) -> bool {
+    restore || displaced || (covered && (focus_changed || raise_due))
 }
 
 #[cfg(test)]
@@ -293,6 +397,64 @@ mod tests {
         CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, WINDOW_EX_STYLE, WNDCLASSW,
         WS_POPUP,
     };
+
+    fn window(id: usize) -> HWND {
+        HWND(id as *mut _)
+    }
+
+    #[test]
+    fn the_output_is_covered_only_by_a_window_above_it() {
+        // Nothing but the output and the controls above it, as while a game
+        // is played with the controls in the tray: no raise.
+        let quiet = read_order(&[(Placed::Controls, window(1)), (Placed::Output, window(2))]);
+        assert!(!quiet.covered);
+        assert_eq!(quiet.controls, [window(1)]);
+        assert!(quiet.controls_below.is_empty());
+
+        // Another program's window above the output covers it; one below
+        // does not (the survey leaves those out, but the reading must not
+        // depend on that).
+        let covered = read_order(&[
+            (Placed::Covering, window(3)),
+            (Placed::Controls, window(1)),
+            (Placed::Output, window(2)),
+        ]);
+        assert!(covered.covered);
+        let below = read_order(&[(Placed::Output, window(2)), (Placed::Covering, window(3))]);
+        assert!(!below.covered);
+
+        // The controls below the output are named, each of them, and those
+        // above it are not.
+        let sunk = read_order(&[
+            (Placed::Controls, window(1)),
+            (Placed::Output, window(2)),
+            (Placed::Controls, window(4)),
+            (Placed::Controls, window(5)),
+        ]);
+        assert!(!sunk.covered);
+        assert_eq!(sunk.controls, [window(1), window(4), window(5)]);
+        assert_eq!(sunk.controls_below, [window(4), window(5)]);
+
+        assert_eq!(read_order(&[]), Order::default());
+    }
+
+    #[test]
+    fn an_output_with_nothing_above_it_is_left_alone() {
+        // (restore, displaced, covered, focus changed, a second since the last raise)
+        // The steady state of a game being played: every tick, for hours.
+        assert!(!should_raise(false, false, false, false, true));
+        // A foreground change with nothing above the output: the game's own
+        // windows trading the foreground among themselves.
+        assert!(!should_raise(false, false, false, true, true));
+        // Something came up above it with the foreground change: at once.
+        assert!(should_raise(false, false, true, true, false));
+        // Something stays above it: once a second, not every tick.
+        assert!(should_raise(false, false, true, false, true));
+        assert!(!should_raise(false, false, true, false, false));
+        // A requested restore and an output out of its place: always.
+        assert!(should_raise(true, false, false, false, false));
+        assert!(should_raise(false, true, false, false, false));
+    }
 
     /// Run `test` on a thread whose windows are on a desktop of their own,
     /// which is never shown: the raise under test shows its window, topmost,
