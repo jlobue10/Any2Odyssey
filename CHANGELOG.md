@@ -2,9 +2,9 @@
 
 Any2Odyssey follows [Semantic Versioning](https://semver.org/). Versions continue from Any2Odd 0.7.3, whose own changelog ships with its source archive on [itch.io](https://zhandragon.itch.io/any2odd).
 
-## Unreleased
+## 1.1.6 (2026-12-24)
 
-Windows: 3D over a game. Measured on the PC with the G90XF (RTX 5090, 3840 x 2160 at 120 Hz) with Destiny 2 in a borderless window, from Windows' own record of what each program put on the screen (PresentMon 2.6.1): the 3D picture went from 29 uneven frames a second to 60 even ones, and the once-a-second hitch is gone. What it looks like has not been judged by eye yet; the checks are in `docs/TESTING.md`.
+Windows: 3D over a game (#253). Measured on the PC with the G90XF (RTX 5090, 3840 x 2160 at 120 Hz) with Destiny 2 in a borderless window, from Windows' own record of what each program put on the screen (PresentMon 2.6.1): the 3D picture went from 29 uneven frames a second to 60 even ones, and the once-a-second hitch is gone. The build was then installed on that PC and started from the controls with a game on the screen, where `companion.log` showed the sharing start, and end at a change of the foreground window; the list in `docs/TESTING.md` was not gone through item by item, and no other game or graphics card was tried.
 
 ### Fixed
 
