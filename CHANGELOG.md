@@ -2,6 +2,23 @@
 
 Any2Odyssey follows [Semantic Versioning](https://semver.org/). Versions continue from Any2Odd 0.7.3, whose own changelog ships with its source archive on [itch.io](https://zhandragon.itch.io/any2odd).
 
+## Unreleased
+
+Windows: 3D over a game. Measured on the PC with the G90XF (RTX 5090, 3840 x 2160 at 120 Hz) with Destiny 2 in a borderless window, from Windows' own record of what each program put on the screen (PresentMon 2.6.1): the 3D picture went from 29 uneven frames a second to 60 even ones, and the once-a-second hitch is gone. What it looks like has not been judged by eye yet; the checks are in `docs/TESTING.md`.
+
+### Fixed
+
+- **Windows: the picture no longer hitches once a second.** The conversion makes sure every second that the 3D output is above the other windows, and with a window of the controls on the screen it waited for Samsung's engine to carry that out. The controls always have such a window (the one their event loop keeps, 16 pixels wide, also in the tray), so it waited every time, three to six of the engine's frames, and no captured frame reached the engine meanwhile: 76 to 166 ms out of every 1.15 s with a game on the screen. The output is now raised only when another program's window is above it and over its area (at once when the foreground window changes, at most once a second while one stays there), and no request waits for an answer. In 22 s the longest wait between two captured frames was 43 ms.
+
+### Changed
+
+- **Windows: the 3D engine and a game share the GPU.** Samsung's engine draws as often as the graphics card lets it, and so does a game without a frame limit; Windows serves the program in the foreground first, so with a game in front the engine got 29 frames a second onto the screen, unevenly (half of them more than 33 ms apart, one in ten 50 or more, the longest 70 to 117), while the game drew 170, of which the picture on the screen took 55. When the conversion sees the engine starved like that (under 80 % of one frame per captured frame, for a second), it now does what a VR compositor does: the engine draws at a fixed pace, one frame per captured frame (60 a second at 120 Hz), and its work goes first on the card (Windows' realtime class for GPU scheduling). Measured in the same game: 60 3D frames a second and more on the screen, nine in ten of them 16.7 ms apart and the longest 38, with the game at 87 to 94 frames a second (the engine took 41 % of the card and the game 44 %).
+  - It is not done before it is needed: on a desktop, or with a game that leaves the card room, the engine runs as in 1.1.5. When another window comes to the foreground the engine is let go and looked at again, so leaving a game (Alt+Tab) gives it back its own rate, and coming back shares again after about a second.
+  - The engine only goes first while it keeps the pace with time to spare. If it needs more than 80 % of the time between two frames (a slower graphics card), or stops taking its window messages, it is let go at once; after the second time it is left alone for the rest of the run. An engine in the realtime class that is not paced leaves a game three frames a second, which is why the two are never given apart.
+  - The pace is kept by a hook on the engine's own thread, inside the conversion's process: nothing is injected into a game or any other program, and nothing of the engine is changed. `companion.log` says when sharing starts and ends.
+  - `ANY2ODYSSEY_GPU_SHARING=off` in the environment of the controls leaves the engine alone as in 1.1.5; `always` shares from the start.
+- A game with a frame limit of 60 or 120 leaves the engine the most room and gives the evenest picture, since 60 of its frames a second are shown; the README says so.
+
 ## 1.1.5 (2026-12-12)
 
 The corrections of an audit round over 1.1.4 (round 27: performance and security, #250). Nothing here changes how the program is used. The Linux build was installed on the PC with the G90XF, its Wine side made again, and used there with the Odyssey 3D output, where it looked as it should; the list in `docs/TESTING.md` was not gone through item by item, and nothing was run on Windows beyond the workflow's build and tests.

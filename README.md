@@ -36,6 +36,7 @@ Automatic side-by-side detection is not implemented. Select side-by-side manuall
 
 - **Netflix and other DRM-protected video are unsupported.** Protected playback can block Windows screen capture, leaving black or missing video. Any2Odyssey cannot convert or bypass protected video.
 - **Exclusive fullscreen is unsupported.** Switch games to **Borderless Fullscreen** (Windowed Fullscreen) or **Windowed** mode. Compatibility varies by game, graphics API, overlays and anti-cheat.
+- **A game and the 3D engine share one graphics card.** The engine needs a large part of it (about 40 % of an RTX 5090 at 60 frames a second), and 60 of the game's frames a second are shown. When a game leaves the engine too little, Any2Odyssey paces the engine and has Windows serve it first, and the game gets the rest: on an RTX 5090, about half the frame rate the game has without 3D. A frame limit of 60 (or 120) in the game gives the evenest picture and wastes nothing. `ANY2ODYSSEY_GPU_SHARING=off` in the environment turns the sharing off.
 
 ## Requirements
 
