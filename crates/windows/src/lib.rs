@@ -17,6 +17,7 @@ pub mod file_version;
 pub mod ipc;
 pub mod mirror;
 pub mod overlay;
+pub mod pace;
 pub mod processes;
 mod source_notice;
 pub mod start_notice;
