@@ -89,6 +89,14 @@ pub enum EngineError {
     CameraCheckFailed(String),
     #[error("Stop the conversion running in Samsung's player, then try again.")]
     SamsungPlayerRunning,
+    /// Samsung's 3D service says it cannot reach the lens board; see
+    /// [`crate::lens_link`].
+    #[error(
+        "{}. {}",
+        crate::lens_link::UNREACHED_STATUS,
+        crate::lens_link::UNREACHED_ADVICE
+    )]
+    LensBoardUnreached,
 }
 
 pub fn sha256_hex(path: &Path) -> std::io::Result<String> {

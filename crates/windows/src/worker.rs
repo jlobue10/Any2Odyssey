@@ -15,6 +15,7 @@ use any2odyssey_core::engine::{
 };
 use any2odyssey_core::frame_wake::DispatchDeadline;
 use any2odyssey_core::ipc;
+use any2odyssey_core::lens_link;
 use any2odyssey_core::log::Logger;
 use any2odyssey_core::paths;
 use any2odyssey_core::prefs::{CaptureMode, Preferences};
@@ -469,10 +470,21 @@ fn run_inner(
         });
     };
     if let Err(e) = engine::validate() {
-        report(&e.to_string());
         log(&format!("Prerequisite check failed: {e}"));
+        // The controls asked the same a moment ago and were not told of the
+        // lens board: Samsung's service has failed at it once more since.
+        // Under the code the controls show their reset button for, with
+        // the words the timeout below uses (the advice follows the code).
+        let lens_board = matches!(e, any2odyssey_core::engine::EngineError::LensBoardUnreached);
+        let code = if lens_board {
+            report(&format!("{}.", lens_link::UNREACHED_STATUS));
+            exit_code::LENS_BOARD_UNREACHED
+        } else {
+            report(&e.to_string());
+            exit_code::PREREQUISITES_FAILED
+        };
         return Err(Exit {
-            code: exit_code::PREREQUISITES_FAILED,
+            code,
             message: None,
         });
     }
@@ -771,10 +783,24 @@ fn run_inner(
                 start_wait(begun.elapsed(), answered_at.map(|at| at.elapsed()))
             };
             if waited != StartWait::Waiting {
+                // Same code a pre-ready stop produced before; the supervisor
+                // treats those exits alike, only the log line distinguishes
+                // them. A lens board Samsung's service cannot reach has a
+                // code of its own: the next start would end the same way.
+                let mut code = exit_code::NEVER_BECAME_READY;
                 if waited == StartWait::LoadTimedOut {
                     report("The 3D engine did not finish loading. See conversion log.");
                     log(&format!(
                         "The engine did not load its model within {ENGINE_LOAD_TIMEOUT_SECS} s; ending the worker."
+                    ));
+                } else if lens_link::read_installed() == lens_link::Link::Unreached {
+                    // It was not so, or not yet said twice, when the
+                    // prerequisites were checked.
+                    code = exit_code::LENS_BOARD_UNREACHED;
+                    report(&format!("{}.", lens_link::UNREACHED_STATUS));
+                    log(&format!(
+                        "Conversion did not initialize within {ENGINE_READY_TIMEOUT_SECS} s of the engine's output answering, and Samsung's 3D service says in its own log that it cannot reach the Odyssey's lens board (\"Unable to reach display\" under {}); stopping the engine. The board's USB port has to be switched off and on: Reset 3D lens connection in the controls, or the monitor's power.",
+                        lens_link::SERVICE_LOG_DIR
                     ));
                 } else {
                     report("Conversion did not initialize. See conversion log.");
@@ -782,13 +808,7 @@ fn run_inner(
                         "Conversion did not initialize within {ENGINE_READY_TIMEOUT_SECS} s of the engine's output answering; stopping the engine."
                     ));
                 }
-                // Same code a pre-ready stop produced before; the supervisor
-                // treats every exit alike, only the log line distinguishes it.
-                shutdown(
-                    &mut surface,
-                    &mut started,
-                    Some(exit_code::NEVER_BECAME_READY),
-                );
+                shutdown(&mut surface, &mut started, Some(code));
                 continue;
             }
         }

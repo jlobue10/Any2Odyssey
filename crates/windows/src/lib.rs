@@ -15,6 +15,7 @@ pub mod display_color;
 pub mod engine;
 pub mod file_version;
 pub mod ipc;
+pub mod lens_board;
 pub mod mirror;
 pub mod overlay;
 pub mod pace;

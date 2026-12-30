@@ -483,6 +483,128 @@ pub fn shell_open(target: &std::ffi::OsStr) -> windows::core::Result<()> {
     result
 }
 
+/// How a program started with [`run_elevated`] ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Elevated {
+    /// It ran and exited with this code.
+    Exited(i32),
+    /// The person at the PC answered Windows' question with No, or closed it.
+    Declined,
+    /// It was started and had not ended within the time given. It is left
+    /// to run: a process of an administrator is not this program's to end.
+    StillRunning,
+    /// It could not be started, in words.
+    Failed(String),
+}
+
+/// Run `program` with `parameters` as an administrator and wait for it, at
+/// most `patience`. Windows asks the person at the PC first (the consent
+/// prompt). Blocking, for as long as that question is open and then for
+/// `patience`; call it off the GUI thread.
+///
+/// The caller names a program that only an administrator can replace: what
+/// is started here runs with rights the caller does not have.
+pub fn run_elevated(
+    program: &std::path::Path,
+    parameters: &str,
+    patience: std::time::Duration,
+) -> Elevated {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, WAIT_OBJECT_0};
+    use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+    use windows::Win32::UI::Shell::{
+        ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS,
+        SHELLEXECUTEINFOW,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+    let nul_terminated = |text: &std::ffi::OsStr| -> Option<Vec<u16>> {
+        let wide: Vec<u16> = text.encode_wide().collect();
+        // The shell would stop at an embedded NUL and start something
+        // shorter than what the caller named.
+        (!wide.is_empty() && !wide.contains(&0))
+            .then(|| wide.into_iter().chain(std::iter::once(0)).collect())
+    };
+    let (Some(file), Some(parameters)) = (
+        nul_terminated(program.as_os_str()),
+        nul_terminated(parameters.as_ref()),
+    ) else {
+        return Elevated::Failed("no program or no parameters to run".into());
+    };
+    // Its own folder as the working folder, not whatever this process has.
+    let folder = program.parent().and_then(|f| nul_terminated(f.as_os_str()));
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        // NOCLOSEPROCESS: the process handle, to wait on and to read the
+        // exit code from. NO_UI: a failure is the caller's to report.
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpVerb: windows::core::w!("runas"),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: PCWSTR(parameters.as_ptr()),
+        lpDirectory: folder
+            .as_ref()
+            .map_or(PCWSTR::null(), |f| PCWSTR(f.as_ptr())),
+        nShow: SW_HIDE.0,
+        ..Default::default()
+    };
+    // SAFETY: `info` is fully initialized and its strings outlive the call.
+    if let Err(e) = unsafe { ShellExecuteExW(&mut info) } {
+        return if e.code() == ERROR_CANCELLED.to_hresult() {
+            Elevated::Declined
+        } else {
+            Elevated::Failed(e.to_string())
+        };
+    }
+    let process = info.hProcess;
+    if process.is_invalid() {
+        return Elevated::Failed("Windows started nothing".into());
+    }
+    let millis = patience.as_millis().min(u128::from(u32::MAX - 1)) as u32;
+    // SAFETY: the handle ShellExecuteEx returned, which is ours until closed.
+    let ended = unsafe { WaitForSingleObject(process, millis) } == WAIT_OBJECT_0;
+    let mut code = 0u32;
+    // SAFETY: as above; `code` is a place for the answer.
+    let read = ended && unsafe { GetExitCodeProcess(process, &mut code) }.is_ok();
+    // SAFETY: closed once, after its last use.
+    let _ = unsafe { CloseHandle(process) };
+    match (ended, read) {
+        (true, true) => Elevated::Exited(code as i32),
+        (true, false) => Elevated::Failed("its exit code could not be read".into()),
+        (false, _) => Elevated::StillRunning,
+    }
+}
+
+#[cfg(test)]
+mod run_elevated_tests {
+    use super::*;
+
+    // Starting something for real would put Windows' consent prompt on the
+    // desktop of whoever runs the tests; only the refusals run here.
+    #[test]
+    fn nothing_is_started_for_an_empty_or_nul_carrying_request() {
+        use std::path::Path;
+        use std::time::Duration;
+        let none = Duration::ZERO;
+        for (program, parameters) in [
+            ("", "--reset-lens-board"),
+            ("C:\\Windows\\System32\\where.exe", ""),
+            (
+                "C:\\Windows\\System32\\where.exe\0.cmd",
+                "--reset-lens-board",
+            ),
+            ("C:\\Windows\\System32\\where.exe", "--reset\0-lens-board"),
+        ] {
+            assert!(
+                matches!(
+                    run_elevated(Path::new(program), parameters, none),
+                    Elevated::Failed(_)
+                ),
+                "{program:?} {parameters:?}"
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod shell_open_tests {
     use super::*;

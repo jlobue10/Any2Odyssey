@@ -8,6 +8,7 @@
 use std::sync::{mpsc, Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use any2odyssey_core::lens_link::Link;
 use any2odyssey_core::log::Logger;
 use any2odyssey_core::paths;
 use any2odyssey_core::prefs::{CaptureMode, Preferences, UiSettings};
@@ -88,6 +89,45 @@ impl<T> Forwarded<T> {
 /// running worker keeps reporting the same state. See `show_worker_state`.
 const ACTION_STATUS_HOLD: Duration = Duration::from_secs(6);
 
+/// The name of the button that switches the lens board's USB port off and
+/// on. `lens_link::UNREACHED_ADVICE` names it too; a test keeps them alike.
+pub const LENS_RESET_BUTTON: &str = "Reset 3D lens connection";
+/// The status line while that is under way: Windows' question first, then
+/// Samsung's service, which finds the board again by itself.
+const LENS_RESET_ASKING: &str =
+    "Resetting the 3D lens connection. Windows asks for permission first: answer Yes.";
+const LENS_RESET_WAITING: &str = "The lens board's USB port was switched off and on. Waiting for Samsung's 3D service to find the board again, which takes up to a minute.";
+const LENS_RESET_DONE: &str = "The 3D lens connection is back. Turn 3D on.";
+const LENS_RESET_NOT_YET: &str = "The lens board's USB port was switched off and on, but Samsung's 3D service has not found the board again. Wait a minute and turn 3D on, or switch the monitor off and on.";
+/// How long the board is left alone after its port was cycled before the
+/// service's log is read: Windows needs a second or two to find it again,
+/// and until the service has noticed, its log says what it said before.
+const LENS_RESET_SETTLE: Duration = Duration::from_secs(3);
+/// How long the service is then waited for. It looks for the board every
+/// 24 seconds; on the PC this was written on it had it after 13.
+const LENS_RESET_PATIENCE: Duration = Duration::from_secs(75);
+const LENS_RESET_PAUSE: Duration = Duration::from_secs(1);
+
+/// The button that resets the lens board's connection: whether it is there
+/// and what it is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LensReset {
+    /// The last start did not end because of the lens board: no button.
+    Hidden,
+    /// It did (`lens_link`): the button is shown.
+    Offered,
+    /// The button was pressed: shown, and of no effect until that has ended.
+    Running,
+}
+
+/// What the thread behind the button reports.
+enum LensNews {
+    /// The port was switched off and on; Samsung's service is waited for.
+    Cycled,
+    /// How it ended: the service has the board again, or why not.
+    Ended(Result<(), String>),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScreenshotRequest {
     pub path: std::path::PathBuf,
@@ -148,6 +188,7 @@ struct UiState {
     wanted: bool,
     exiting: bool,
     update: UpdateState,
+    lens_reset: LensReset,
 }
 
 impl UiState {
@@ -158,6 +199,7 @@ impl UiState {
             wanted: core.wanted(),
             exiting: core.exiting,
             update: core.update.clone(),
+            lens_reset: core.lens_reset,
         }
     }
 
@@ -168,6 +210,7 @@ impl UiState {
             || self.wanted != core.wanted()
             || self.exiting != core.exiting
             || self.update != core.update
+            || self.lens_reset != core.lens_reset
     }
 }
 
@@ -198,6 +241,9 @@ pub struct Core {
     /// Result of the background update check, see `check_updates`.
     pub update: UpdateState,
     update_task: Option<mpsc::Receiver<Result<Comparison, String>>>,
+    /// The button under the status line, see [`LensReset`].
+    pub lens_reset: LensReset,
+    lens_task: Option<mpsc::Receiver<LensNews>>,
     pub windows: Vec<WindowChoice>,
     windows_refreshed: bool,
     pub selected_window: Option<isize>,
@@ -292,6 +338,8 @@ impl Core {
             generation: 0,
             update: UpdateState::Unchecked,
             update_task: None,
+            lens_reset: LensReset::Hidden,
+            lens_task: None,
             windows: Vec::new(),
             windows_refreshed: false,
             selected_window: None,
@@ -407,12 +455,123 @@ impl Core {
         if self.exiting {
             return;
         }
+        // The lens board is off the bus, or Samsung's service has not found
+        // it again: a start now ends as the last one did, and its message
+        // would take the place of what the reset has to say.
+        if self.lens_reset == LensReset::Running {
+            return;
+        }
         self.status_sticky = false;
         if !self.save_preferences() {
             return;
         }
         self.supervisor.start_requested();
         self.start_worker();
+    }
+
+    /// The button under the status line: switch the lens board's USB port
+    /// off and on, as an administrator, and wait for Samsung's service to
+    /// find the board again. The answer arrives through `poll`.
+    pub fn reset_lens_connection(&mut self) {
+        if self.preview {
+            self.status = "Preview mode: the lens connection is not reset.".into();
+            return;
+        }
+        self.begin_lens_reset(
+            platform::reset_lens_board,
+            platform::lens_link,
+            LENS_RESET_SETTLE,
+            LENS_RESET_PATIENCE,
+        );
+    }
+
+    /// [`Core::reset_lens_connection`] with what it does and how long it
+    /// waits handed in. Nothing happens unless the button is there, and
+    /// nothing while conversion is on or on its way: the board is not taken
+    /// from under an engine that is starting.
+    fn begin_lens_reset(
+        &mut self,
+        reset: impl FnOnce() -> Result<(), String> + Send + 'static,
+        link: impl Fn() -> Link + Send + 'static,
+        settle: Duration,
+        patience: Duration,
+    ) {
+        if self.exiting
+            || self.lens_reset != LensReset::Offered
+            || self.wanted()
+            || self.operation.is_some()
+            || self.worker.is_some()
+        {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.lens_task = Some(rx);
+        self.lens_reset = LensReset::Running;
+        self.status_sticky = false;
+        self.status = LENS_RESET_ASKING.into();
+        self.log("Reset 3D lens connection: asking Windows to switch the lens board's USB port off and on.");
+        std::thread::spawn(move || {
+            // Windows' question, the request itself and the service's next
+            // look at the board take up to a minute and a half together.
+            let ended = reset().and_then(|()| {
+                let _ = tx.send(LensNews::Cycled);
+                wake_poller();
+                std::thread::sleep(settle);
+                let waited = Instant::now();
+                loop {
+                    if link() == Link::Reached {
+                        return Ok(());
+                    }
+                    if waited.elapsed() >= patience {
+                        return Err(LENS_RESET_NOT_YET.to_owned());
+                    }
+                    std::thread::sleep(LENS_RESET_PAUSE.min(patience));
+                }
+            });
+            let _ = tx.send(LensNews::Ended(ended));
+            wake_poller();
+        });
+    }
+
+    fn poll_lens_reset(&mut self) {
+        loop {
+            let news = match self.lens_task.as_ref().map(|rx| rx.try_recv()) {
+                Some(Ok(news)) => news,
+                Some(Err(mpsc::TryRecvError::Disconnected)) => LensNews::Ended(Err(
+                    "The lens connection reset stopped unexpectedly. See logs.".to_owned(),
+                )),
+                _ => return,
+            };
+            match news {
+                LensNews::Cycled => {
+                    self.status = LENS_RESET_WAITING.into();
+                    self.log("Reset 3D lens connection: the port was switched off and on.");
+                }
+                LensNews::Ended(ended) => {
+                    self.lens_task = None;
+                    // Still there after a reset that did not help: it can be
+                    // tried again, and the monitor's power is the other way.
+                    self.lens_reset = match ended {
+                        Ok(()) => LensReset::Hidden,
+                        Err(_) => LensReset::Offered,
+                    };
+                    self.status = ended.err().unwrap_or_else(|| LENS_RESET_DONE.to_owned());
+                    self.log(&format!("Reset 3D lens connection: {}", self.status));
+                }
+            }
+        }
+    }
+
+    /// Show the button after a start that ended because Samsung's service
+    /// cannot reach the lens board, and take it away after any other.
+    fn offer_lens_reset(&mut self, offered: bool) {
+        if self.lens_reset != LensReset::Running {
+            self.lens_reset = if offered {
+                LensReset::Offered
+            } else {
+                LensReset::Hidden
+            };
+        }
     }
 
     pub fn stop_conversion(&mut self) {
@@ -472,7 +631,8 @@ impl Core {
     }
 
     pub fn restart(&mut self) {
-        if self.exiting {
+        // No start while the lens board is being reset; see `start_conversion`.
+        if self.exiting || self.lens_reset == LensReset::Running {
             return;
         }
         self.status_sticky = false;
@@ -562,12 +722,16 @@ impl Core {
                     self.worker = Some(worker);
                     self.worker_state = None;
                     self.held_status = None;
+                    // The checks before a start found nothing to say about
+                    // the lens board this time.
+                    self.offer_lens_reset(false);
                     if generation != self.generation || !self.wanted() || self.exiting {
                         self.stop_worker();
                     }
                 }
                 Err(e) if generation == self.generation && self.wanted() && !self.exiting => {
                     self.supervisor.start_failed();
+                    self.offer_lens_reset(e == lens_board_unreached());
                     self.status = format!("Could not start conversion: {e}");
                     self.log(&self.status);
                 }
@@ -816,6 +980,7 @@ impl Core {
             }
         }
         self.poll_update();
+        self.poll_lens_reset();
         self.poll_operation();
         if self.operation.is_some() {
             return;
@@ -840,6 +1005,9 @@ impl Core {
                 // only a number; the log keeps the line as well.
                 let reason = self.worker.as_ref().and_then(|w| read_status(w.pid()));
                 self.worker = None;
+                self.offer_lens_reset(
+                    code == any2odyssey_core::status::exit_code::LENS_BOARD_UNREACHED,
+                );
                 self.status = self.supervisor.worker_exited(code, reason.as_deref(), now);
                 self.log(&format!(
                     "Renderer exited with code {code}: {}",
@@ -858,6 +1026,12 @@ impl Core {
             }
         }
     }
+}
+
+/// What the checks before a start say when Samsung's service cannot reach
+/// the lens board, as `platform::validate` hands it on.
+fn lens_board_unreached() -> String {
+    any2odyssey_core::engine::EngineError::LensBoardUnreached.to_string()
 }
 
 /// The status file, when it was written by the worker with this pid.
@@ -1196,6 +1370,187 @@ mod tests {
         assert!(!ending.end_without_the_window());
         assert!(ending.window_closed());
         assert!(ending.window_has_closed());
+    }
+
+    fn preview() -> (tempfile::TempDir, Core) {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::new_preview(Logger::new(dir.path().join("test.log")));
+        (dir, core)
+    }
+
+    /// Poll until the lens reset has ended.
+    fn lens_reset_ended(core: &mut Core) {
+        for _ in 0..2_000 {
+            core.poll(Instant::now());
+            if core.lens_reset != LensReset::Running {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("the lens reset never ended: {}", core.status);
+    }
+
+    #[test]
+    fn the_lens_reset_is_run_once_and_takes_the_button_away_when_the_board_is_back() {
+        let (_dir, mut core) = preview();
+        let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (go, wait) = mpsc::channel::<()>();
+        let reset = {
+            let runs = runs.clone();
+            move || {
+                runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                // Windows' question, open until it is answered.
+                wait.recv().map_err(|_| "never answered".to_owned())
+            }
+        };
+        // Not offered: nothing to press, and nothing happens.
+        core.begin_lens_reset(|| Ok(()), || Link::Reached, Duration::ZERO, Duration::ZERO);
+        assert_eq!(core.lens_reset, LensReset::Hidden);
+        assert_eq!(core.status, "Ready");
+
+        core.lens_reset = LensReset::Offered;
+        core.begin_lens_reset(reset, || Link::Reached, Duration::ZERO, Duration::ZERO);
+        assert_eq!(core.lens_reset, LensReset::Running);
+        assert_eq!(core.status, LENS_RESET_ASKING);
+        // Pressed again, and Turn on 3D, while the question is open.
+        core.begin_lens_reset(
+            || panic!("a second reset was started"),
+            || Link::Reached,
+            Duration::ZERO,
+            Duration::ZERO,
+        );
+        core.start_conversion();
+        core.menu(MenuCommand::Restart);
+        core.toggle();
+        core.poll(Instant::now());
+        assert!(!core.wanted(), "3D was started under the reset");
+        assert_eq!(core.status, LENS_RESET_ASKING);
+        assert_eq!(core.lens_reset, LensReset::Running);
+
+        go.send(()).unwrap();
+        lens_reset_ended(&mut core);
+        assert_eq!(core.lens_reset, LensReset::Hidden);
+        assert_eq!(core.status, LENS_RESET_DONE);
+        assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // 3D can be turned on again (a preview starts nothing and says so).
+        core.start_conversion();
+        assert!(core.wanted());
+    }
+
+    #[test]
+    fn a_lens_reset_that_did_not_help_says_why_and_leaves_the_button() {
+        // Windows' question answered with No, a worker that could not do it.
+        let (_dir, mut core) = preview();
+        core.lens_reset = LensReset::Offered;
+        core.begin_lens_reset(
+            || Err("Windows asked and was told no.".to_owned()),
+            || panic!("the service was waited for after a reset that did not run"),
+            Duration::ZERO,
+            Duration::ZERO,
+        );
+        lens_reset_ended(&mut core);
+        assert_eq!(core.lens_reset, LensReset::Offered);
+        assert_eq!(core.status, "Windows asked and was told no.");
+
+        // The port was cycled and Samsung's service still has no board.
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let link = {
+            let asked = asked.clone();
+            move || {
+                asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Link::Unreached
+            }
+        };
+        core.begin_lens_reset(|| Ok(()), link, Duration::ZERO, Duration::ZERO);
+        lens_reset_ended(&mut core);
+        assert_eq!(core.lens_reset, LensReset::Offered);
+        assert_eq!(core.status, LENS_RESET_NOT_YET);
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // The thread behind it died: the button comes back all the same.
+        core.begin_lens_reset(
+            || panic!("as a bug would"),
+            || Link::Reached,
+            Duration::ZERO,
+            Duration::ZERO,
+        );
+        lens_reset_ended(&mut core);
+        assert_eq!(core.lens_reset, LensReset::Offered);
+        assert!(
+            core.status.contains("stopped unexpectedly"),
+            "{}",
+            core.status
+        );
+    }
+
+    #[test]
+    fn the_service_is_waited_for_until_it_has_the_board_again() {
+        let (_dir, mut core) = preview();
+        core.lens_reset = LensReset::Offered;
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let link = {
+            let asked = asked.clone();
+            // Still failing, then nothing new in its log, then connected.
+            move || match asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0 => Link::Unreached,
+                1 => Link::Unknown,
+                _ => Link::Reached,
+            }
+        };
+        core.begin_lens_reset(|| Ok(()), link, Duration::ZERO, Duration::from_secs(60));
+        lens_reset_ended(&mut core);
+        assert_eq!(core.lens_reset, LensReset::Hidden);
+        assert_eq!(core.status, LENS_RESET_DONE);
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn the_lens_reset_is_offered_by_the_start_that_ended_because_of_the_board() {
+        let (_dir, mut core) = preview();
+        let refuse = |core: &mut Core, why: String| {
+            core.supervisor.start_requested();
+            let (tx, rx) = mpsc::channel();
+            tx.send(WorkerResult::Started {
+                generation: core.generation,
+                result: Err(why),
+            })
+            .unwrap();
+            core.operation = Some(rx);
+            core.poll(Instant::now());
+        };
+        refuse(&mut core, lens_board_unreached());
+        assert_eq!(core.lens_reset, LensReset::Offered);
+        assert_eq!(
+            core.status,
+            "Could not start conversion: Samsung's 3D service cannot reach the Odyssey's lens board. Use Reset 3D lens connection, or switch the monitor off and on, then turn 3D on again."
+        );
+        assert!(!core.wanted());
+        // The line sends the reader to the button by the button's own name.
+        assert!(any2odyssey_core::lens_link::UNREACHED_ADVICE.contains(LENS_RESET_BUTTON));
+
+        // The next start is refused for another reason: the monitor was
+        // switched off, as the line also suggested.
+        refuse(
+            &mut core,
+            any2odyssey_core::engine::EngineError::CameraUnavailable.to_string(),
+        );
+        assert_eq!(core.lens_reset, LensReset::Hidden);
+
+        // Nothing but a start takes the button away, and not one that is
+        // refused while the reset is at work.
+        core.lens_reset = LensReset::Running;
+        core.offer_lens_reset(false);
+        assert_eq!(core.lens_reset, LensReset::Running);
+        // While it is at work or 3D is wanted, the button does nothing.
+        core.lens_reset = LensReset::Offered;
+        core.supervisor.start_requested();
+        core.begin_lens_reset(
+            || panic!("the board was reset under a start"),
+            || Link::Reached,
+            Duration::ZERO,
+            Duration::ZERO,
+        );
+        assert_eq!(core.lens_reset, LensReset::Offered);
     }
 
     struct RestoreDataDir(Option<std::ffi::OsString>);
@@ -1608,6 +1963,8 @@ mod tests {
             generation: 0,
             update: UpdateState::Unchecked,
             update_task: None,
+            lens_reset: LensReset::Hidden,
+            lens_task: None,
             windows: Vec::new(),
             windows_refreshed: false,
             selected_window: None,

@@ -15,6 +15,7 @@ pub mod fsutil;
 pub mod geometry;
 pub mod help;
 pub mod ipc;
+pub mod lens_link;
 pub mod live;
 pub mod log;
 pub mod log_readiness;

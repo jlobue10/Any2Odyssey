@@ -8,6 +8,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
 
 use any2odyssey_core::engine::{check_resolution, verify_engine_file, EngineError};
+use any2odyssey_core::lens_link::{self, Link};
 use any2odyssey_core::paths;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::HMODULE;
@@ -111,6 +112,13 @@ pub fn validate() -> Result<(), EngineError> {
     }
     if processes::is_process_running(paths::SAMSUNG_PLAYER_PROCESS) {
         return Err(EngineError::SamsungPlayerRunning);
+    }
+    // Last, being what another program's log says and not what Windows
+    // does: the camera is there and Samsung's 3D service cannot reach the
+    // lens board beside it. The engine would come up, show its black window
+    // for half a minute and give up.
+    if lens_link::read_installed() == Link::Unreached {
+        return Err(EngineError::LensBoardUnreached);
     }
     Ok(())
 }
