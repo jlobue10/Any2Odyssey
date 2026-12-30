@@ -106,6 +106,69 @@ fn worker_matches_controls() -> Result<(), String> {
     }
 }
 
+/// The option the installed worker is started with, as an administrator,
+/// to switch the lens board's USB port off and on.
+pub const RESET_LENS_BOARD_FLAG: &str = "--reset-lens-board";
+/// How long that may take once Windows has let it run: it lists the USB
+/// devices and sends one request.
+const RESET_LENS_BOARD_PATIENCE: Duration = Duration::from_secs(30);
+
+/// `--reset-lens-board`: switch the lens board's USB port off and on, here
+/// and now. Says how it went and exits with one of `lens_board::exit`.
+/// Writes no log: this runs as an administrator, who may be another user.
+pub fn reset_lens_board_now() -> i32 {
+    use any2odyssey_windows::lens_board::{self, exit};
+    match lens_board::reset() {
+        Ok(()) => {
+            crate::say(exit::describe(exit::DONE));
+            exit::DONE
+        }
+        Err(e) => {
+            crate::complain(&e.to_string());
+            e.exit_code()
+        }
+    }
+}
+
+/// Have the lens board's USB port switched off and on by the installed
+/// worker, started as an administrator: Windows asks the person at the PC
+/// first. Blocking until that has been answered and the worker has ended.
+///
+/// It is the copy in Samsung's folder that is started, never these
+/// controls: a program that runs as an administrator has to be one that
+/// only an administrator can replace, and the controls lie in the user's
+/// own folder. It is given the one fixed option and nothing else.
+pub fn reset_lens_board() -> Result<(), String> {
+    use any2odyssey_windows::lens_board::exit;
+    use win::Elevated;
+    let worker = paths::worker_exe();
+    if !worker.is_file() {
+        return Err(any2odyssey_core::engine::EngineError::WorkerMissing.to_string());
+    }
+    // A worker of another version may not know the option.
+    worker_matches_controls()?;
+    match win::run_elevated(&worker, RESET_LENS_BOARD_FLAG, RESET_LENS_BOARD_PATIENCE) {
+        Elevated::Exited(exit::DONE) => Ok(()),
+        Elevated::Exited(code) => Err(exit::describe(code).to_owned()),
+        Elevated::Declined => Err(
+            "The lens connection was not reset: Windows asked for permission and was not answered with Yes."
+                .to_owned(),
+        ),
+        Elevated::StillRunning => Err(
+            "The lens connection reset did not finish in half a minute. Switch the monitor off and on."
+                .to_owned(),
+        ),
+        Elevated::Failed(why) => Err(format!(
+            "The lens connection reset could not be started: {why}"
+        )),
+    }
+}
+
+/// What Samsung's 3D service says about the lens board, in its log.
+pub fn lens_link() -> any2odyssey_core::lens_link::Link {
+    any2odyssey_core::lens_link::read_installed()
+}
+
 pub fn list_windows(worker_pid: Option<u32>) -> Vec<(isize, String)> {
     let mut exclude = vec![processes::current_pid()];
     exclude.extend(worker_pid);

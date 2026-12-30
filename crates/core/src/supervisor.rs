@@ -259,7 +259,8 @@ pub enum ExitKind {
     /// Rendering failed, or the engine never became ready. Recovery applies.
     Failure,
     /// A retry cannot help until the user acts: another renderer already
-    /// holds the engine, or a prerequisite check failed.
+    /// holds the engine, a prerequisite check failed, or Samsung's 3D
+    /// service cannot reach the lens board.
     NotRetryable,
 }
 
@@ -267,7 +268,9 @@ pub enum ExitKind {
 pub fn classify(code: i32) -> ExitKind {
     match code {
         exit_code::READY_AND_STOPPED_CLEANLY => ExitKind::EngineClosed,
-        exit_code::ALREADY_RUNNING | exit_code::PREREQUISITES_FAILED => ExitKind::NotRetryable,
+        exit_code::ALREADY_RUNNING
+        | exit_code::PREREQUISITES_FAILED
+        | exit_code::LENS_BOARD_UNREACHED => ExitKind::NotRetryable,
         _ => ExitKind::Failure,
     }
 }
@@ -312,7 +315,9 @@ fn describe(code: i32) -> String {
         exit_code::RENDERER_ERROR => "Conversion stopped".to_owned(),
         exit_code::ALREADY_RUNNING => "Another renderer is already running".to_owned(),
         exit_code::PREREQUISITES_FAILED => "A prerequisite check failed".to_owned(),
-        exit_code::NEVER_BECAME_READY => "Conversion did not become ready".to_owned(),
+        exit_code::NEVER_BECAME_READY | exit_code::LENS_BOARD_UNREACHED => {
+            "Conversion did not become ready".to_owned()
+        }
         other => format!("Conversion stopped ({other})"),
     }
 }
@@ -321,6 +326,7 @@ fn describe(code: i32) -> String {
 fn advice(code: i32) -> &'static str {
     match code {
         exit_code::ALREADY_RUNNING => "Close it, or Samsung's 3D player, and turn 3D on again.",
+        exit_code::LENS_BOARD_UNREACHED => crate::lens_link::UNREACHED_ADVICE,
         _ => "Fix the cause and turn 3D on again.",
     }
 }
@@ -1187,6 +1193,30 @@ mod tests {
             );
             assert_eq!(classify(code), ExitKind::NotRetryable);
         }
+    }
+
+    #[test]
+    fn a_lens_board_the_service_cannot_reach_is_not_tried_again() {
+        // Seen: three starts in a row, 34 seconds each, every one ending the
+        // same way, because the supervisor took it for a failure like any other.
+        let mut s = Supervisor::new(true);
+        s.start_requested();
+        let msg = s.worker_exited(
+            exit_code::LENS_BOARD_UNREACHED,
+            Some(&format!("{}.", crate::lens_link::UNREACHED_STATUS)),
+            t0(),
+        );
+        assert_eq!(
+            msg,
+            "Conversion did not become ready. Last renderer status: Samsung's 3D service cannot reach the Odyssey's lens board. Use Reset 3D lens connection, or switch the monitor off and on, then turn 3D on again."
+        );
+        assert_eq!(
+            classify(exit_code::LENS_BOARD_UNREACHED),
+            ExitKind::NotRetryable
+        );
+        assert!(!s.wanted && !s.retry_pending() && !s.recovering());
+        assert_eq!(s.failures(), 0);
+        assert_eq!(s.tick_without_worker(t0() + RECOVERY_DELAY), Action::None);
     }
 
     #[test]

@@ -12,7 +12,7 @@ use any2odyssey_core::theme::Palette;
 use egui::{pos2, vec2, Rect};
 
 use super::*;
-use crate::core::WindowChoice;
+use crate::core::{LensReset, WindowChoice, LENS_RESET_BUTTON};
 
 /// The default window and a small one: as narrow as the viewport allows,
 /// and as high as its smallest was up to 0.9.6.
@@ -366,6 +366,96 @@ fn a_long_status_wraps_and_leaves_the_buttons_inside_the_window() {
                     assert_eq!(now.rect.left(), before.rect.left(), "{context}: {anchor}");
                 }
             }
+        }
+    }
+}
+
+/// What the status line says after a start that ended because Samsung's
+/// service cannot reach the lens board: the worker's exit, and the refusal
+/// of the next start.
+fn lens_board_statuses() -> [String; 2] {
+    let mut after_exit = Supervisor::new(true);
+    after_exit.start_requested();
+    [
+        after_exit.worker_exited(
+            any2odyssey_core::status::exit_code::LENS_BOARD_UNREACHED,
+            Some(&format!(
+                "{}.",
+                any2odyssey_core::lens_link::UNREACHED_STATUS
+            )),
+            std::time::Instant::now(),
+        ),
+        format!(
+            "Could not start conversion: {}",
+            any2odyssey_core::engine::EngineError::LensBoardUnreached
+        ),
+    ]
+}
+
+#[test]
+fn the_lens_reset_button_is_there_only_while_it_is_offered_and_under_the_status() {
+    for size in SIZES {
+        let mut h = Harness::new(size, Page::Controls);
+        let reference = h.settle();
+        assert!(try_find(&reference, LENS_RESET_BUTTON).is_none());
+        for status in lens_board_statuses() {
+            for state in [LensReset::Offered, LensReset::Running] {
+                let context = format!("{}x{} {state:?}", size.0, size.1);
+                let mut h = Harness::new(size, Page::Controls);
+                {
+                    let mut core = h.core();
+                    core.status = status.clone();
+                    core.lens_reset = state;
+                }
+                let painted = h.settle();
+                assert_inside_window(&painted, size.0, &context);
+                let button = find(&painted, LENS_RESET_BUTTON);
+                let line = find(&painted, &status[..24]);
+                let toggle = find(&painted, "Turn on 3D");
+                assert!(
+                    button.rect.top() >= line.rect.bottom()
+                        && button.rect.top() >= toggle.rect.bottom(),
+                    "{context}: the button is not under the status row"
+                );
+                // It is a row of its own and moves nothing sideways.
+                assert_eq!(
+                    find(&painted, "Refresh").rect.left(),
+                    find(&reference, "Refresh").rect.left(),
+                    "{context}"
+                );
+                // The line that sends the reader to the button names it as
+                // the button names itself.
+                assert!(status.contains(LENS_RESET_BUTTON), "{status}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_lens_reset_button_acts_when_offered_and_not_while_it_is_at_work() {
+    for size in SIZES {
+        for (state, acts) in [(LensReset::Offered, true), (LensReset::Running, false)] {
+            let mut h = Harness::new(size, Page::Controls);
+            {
+                let mut core = h.core();
+                core.status = lens_board_statuses()[0].clone();
+                core.lens_reset = state;
+            }
+            let painted = h.settle();
+            let button = find(&painted, LENS_RESET_BUTTON).rect.center();
+            h.click(button);
+            let core = h.core();
+            // A preview resets nothing and says so: that line is the sign
+            // that the click arrived.
+            assert_eq!(
+                core.status == "Preview mode: the lens connection is not reset.",
+                acts,
+                "{}x{} {state:?}: {}",
+                size.0,
+                size.1,
+                core.status
+            );
+            assert_eq!(core.lens_reset, state, "a preview changes nothing");
         }
     }
 }
@@ -938,6 +1028,20 @@ mod sweep {
                 Page::Controls,
                 Box::new(move |h| h.core().status = status.clone()),
             ));
+        }
+        for (i, status) in lens_board_statuses().into_iter().enumerate() {
+            for state in [LensReset::Offered, LensReset::Running] {
+                let status = status.clone();
+                out.push((
+                    format!("controls, lens reset {state:?} {i}"),
+                    Page::Controls,
+                    Box::new(move |h| {
+                        let mut core = h.core();
+                        core.status = status.clone();
+                        core.lens_reset = state;
+                    }),
+                ));
+            }
         }
         for output in [Output::Anaglyph, Output::Sbs, Output::Odyssey, Output::Lens] {
             for input in [Input::Pair, Input::Ai, Input::Flat, Input::Desktop] {

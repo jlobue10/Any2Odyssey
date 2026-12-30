@@ -1028,6 +1028,17 @@ pub fn test_capture_exclusion() -> i32 {
 pub fn test_offscreen() -> i32 {
     only_on_windows(WINDOWS_ONLY_DIAGNOSTIC)
 }
+/// The lens board is reached through Samsung's service on Windows only;
+/// here the viewer drives the lens itself (`lens_switch`).
+pub fn reset_lens_board_now() -> i32 {
+    only_on_windows("The lens board's USB port is reset this way only on Windows.")
+}
+pub fn reset_lens_board() -> Result<(), String> {
+    Err("The lens connection is reset this way only on Windows.".into())
+}
+pub fn lens_link() -> any2odyssey_core::lens_link::Link {
+    any2odyssey_core::lens_link::Link::Unknown
+}
 pub fn validate() -> Result<(), String> {
     Err("3D conversion needs Samsung's Odyssey 3D Hub engine, which exists only on Windows.".into())
 }

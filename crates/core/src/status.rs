@@ -66,14 +66,18 @@ pub struct CaptureBorderStatus {
 
 /// Worker exit codes. `supervisor::classify` maps them to what the controls
 /// say and whether recovery may retry: `ALREADY_RUNNING` and
-/// `PREREQUISITES_FAILED` turn conversion off until the user acts, the others
-/// are retried.
+/// `PREREQUISITES_FAILED` turn conversion off until the user acts, and so does
+/// `LENS_BOARD_UNREACHED`; the others are retried.
 pub mod exit_code {
     pub const READY_AND_STOPPED_CLEANLY: i32 = 0;
     pub const RENDERER_ERROR: i32 = 1;
     pub const ALREADY_RUNNING: i32 = 2;
     pub const PREREQUISITES_FAILED: i32 = 3;
     pub const NEVER_BECAME_READY: i32 = 4;
+    /// The engine never became ready, and Samsung's 3D service says it
+    /// cannot reach the lens board (`lens_link`). The next start would end
+    /// the same way half a minute later.
+    pub const LENS_BOARD_UNREACHED: i32 = 5;
 }
 
 #[cfg(test)]

@@ -8,7 +8,7 @@ use egui::{RichText, Ui};
 
 use super::theme::color;
 use super::widgets::{banner, gold_button, row, section, unjustified};
-use crate::core::{Core, MenuCommand, UiRequest};
+use crate::core::{Core, LensReset, MenuCommand, UiRequest, LENS_RESET_BUTTON};
 
 /// Width kept for the Refresh button beside the source box.
 const REFRESH_WIDTH: f32 = 90.0;
@@ -17,6 +17,9 @@ const SOURCE_POPUP_WIDTH: f32 = 360.0;
 
 /// Shown beside Apply while an edit is pending.
 const UNAPPLIED_LABEL: &str = "Unapplied changes";
+/// What the lens reset button does, for whoever hovers over it before
+/// Windows asks them to allow it.
+const LENS_RESET_HINT: &str = "Switches the USB port of the monitor's lens board off and on, as unplugging it and plugging it in again would. Windows asks an administrator to allow it. Samsung's 3D service then finds the board again within a minute.";
 const UNAPPLIED_HINT: &str = "Capture, input, source, depth, pop-out and overlay changes take effect when you click Apply. Turn on 3D, the tray menu and automatic recovery use the applied settings.";
 
 /// The settings that only Apply commits, as the shared state holds them.
@@ -196,6 +199,21 @@ impl ControlsState {
                     }
                 });
             });
+            // After a start that ended because Samsung's service cannot
+            // reach the lens board, under the line that says so: the way
+            // out that needs no reaching behind the monitor. Of no effect
+            // while it is at work, or while 3D is on or on its way.
+            if core.lens_reset != LensReset::Hidden {
+                let idle = core.lens_reset == LensReset::Offered && !core.wanted();
+                ui.add_enabled_ui(idle, |ui| {
+                    if gold_button(ui, LENS_RESET_BUTTON, false, p)
+                        .on_hover_text(LENS_RESET_HINT)
+                        .clicked()
+                    {
+                        core.reset_lens_connection();
+                    }
+                });
+            }
             // Standing conditions from launch (shortcuts or tray icon
             // unavailable) stay here, where conversion status cannot
             // overwrite them.

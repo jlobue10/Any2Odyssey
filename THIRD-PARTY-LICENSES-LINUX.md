@@ -138,13 +138,13 @@ Regenerate with `scripts/third-party-linux.py > THIRD-PARTY-LICENSES-LINUX.md` a
 | `xcursor` 0.3.11 | MIT | MIT | `Copyright (c) 2020 Samuele Esposito` |
 | `xkbcommon-dl` 0.4.2 | MIT | MIT | `Copyright (c) 2023 Kirill Chibisov` |
 | `xkeysym` 0.2.1 | MIT OR Apache-2.0 OR Zlib | MIT | `Copyright (c) 2022-2023 John Nunley` |
-| `zbus` 5.19.0 | MIT | MIT | `Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors` |
+| `zbus` 5.19.2 | MIT | MIT | `Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors` |
 | `zbus-lockstep` 0.5.2 | MIT | MIT | no notice in the package; authors per its manifest: Luuk van der Duim, Tait Hoyem |
 | `zbus-lockstep-macros` 0.5.2 | MIT | MIT | no notice in the package; authors per its manifest: Luuk van der Duim |
-| `zbus_macros` 5.19.0 | MIT | MIT | `Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors` |
+| `zbus_macros` 5.19.2 | MIT | MIT | `Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors` |
 | `zbus_names` 4.3.5 | MIT | MIT | `Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors` |
 | `zbus_xml` 5.2.1 | MIT | MIT | `Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors` |
 | `zcheapstr` 1.2.0 | MIT | MIT | `Copyright (c) 2026 Zeeshan Ali Khan & zcheapstr contributors` |
-| `zvariant` 5.15.1 | MIT | MIT | `Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors` |
+| `zvariant` 5.15.2 | MIT | MIT | `Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors` |
 | `zvariant_derive` 5.15.1 | MIT | MIT | `Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors` |
-| `zvariant_utils` 4.2.0 | MIT | MIT | no notice in the package; authors per its manifest: Zeeshan Ali Khan, turbocooler |
+| `zvariant_utils` 4.2.1 | MIT | MIT | no notice in the package; authors per its manifest: Zeeshan Ali Khan, turbocooler |

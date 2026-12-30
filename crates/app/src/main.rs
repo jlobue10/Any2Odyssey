@@ -57,6 +57,7 @@ fn usage_for(windows: bool) -> String {
     }
     text.push_str("\n  Any2Odyssey --export-guide FILE  write the offline HTML guide\n  Any2Odyssey --screenshot FILE [--dark] [--help-page]   render the controls in an isolated preview to a PNG");
     if windows {
+        text.push_str("\n  Any2Odyssey --reset-lens-board   switch the USB port of the Odyssey's lens board off and on, as an administrator (exit 0 done, 20 no board, 21 not allowed, 22 failed)");
         text.push_str("\n  Any2Odyssey --worker EVENT PARENT_PID SOURCE_HWND PREFERENCES_JSON   (used internally)\n  Any2Odyssey --inspect PID | --layout-probe PARENT WORKER | --test-capture-exclusion | --test-offscreen");
     } else {
         text.push_str("\n  Any2Odyssey [--open] FILE         open an image in the stereo viewer (in the running instance when there is one)");
@@ -291,11 +292,13 @@ fn image_argument(args: &[std::ffi::OsString]) -> Option<&std::ffi::OsStr> {
 
 /// Whether the command only answers or asks the running instance, and so
 /// leaves the data folder alone: `--help` and `--quit` made the folder on a
-/// machine the program had never run on.
+/// machine the program had never run on. `--reset-lens-board` runs as an
+/// administrator, who may be another user than the one at the controls:
+/// that user's folder is not theirs to be given a log.
 fn leaves_the_data_folder_alone(args: &[String]) -> bool {
     matches!(
         args.first().map(String::as_str),
-        Some("--help" | "-h" | "--quit" | "--export-guide")
+        Some("--help" | "-h" | "--quit" | "--export-guide" | "--reset-lens-board")
     )
 }
 
@@ -425,6 +428,9 @@ fn main() {
         [flag] if flag == "--test-offscreen" => platform::test_offscreen(),
         [flag] if flag == "--self-test" => self_test(&logger),
         [flag] if flag == "--check-updates" => check_updates_cli(&logger),
+        // Exactly this and nothing after it: it is started as an
+        // administrator and takes no word from whoever started it.
+        [flag] if flag == "--reset-lens-board" => platform::reset_lens_board_now(),
         [flag, path] if flag == "--export-guide" && option_like(path) => usage_error(),
         [flag, path] if flag == "--export-guide" => match guide::export(std::path::Path::new(path))
         {
@@ -838,6 +844,7 @@ mod argument_tests {
             "--test-offscreen",
             "--check-updates",
             "--toggle",
+            "--reset-lens-board",
         ];
         for word in windows_only {
             assert!(windows.contains(word), "{word}");
@@ -942,6 +949,7 @@ mod argument_tests {
             &["-h"],
             &["--quit"],
             &["--export-guide", "g.html"],
+            &["--reset-lens-board"],
         ] {
             assert!(leaves_the_data_folder_alone(&args(quiet)), "{quiet:?}");
         }
@@ -976,6 +984,7 @@ mod argument_tests {
             &["--export-guide", "x.html"],
             &["--screenshot", "x.png"],
             &["--help"],
+            &["--reset-lens-board"],
             &["--bogus"],
         ] {
             assert!(is_terminal_mode(&args(terminal)), "{terminal:?}");
